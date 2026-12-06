@@ -18,6 +18,15 @@ export interface ScheduleWidgetCompletionAction {
   createdAt: string;
 }
 
+export interface ScheduleWidgetTodoAction {
+  actionId: string;
+  operation: "move" | "delete";
+  targetId: string;
+  neighborId?: string;
+  placement?: "before" | "after";
+  createdAt: string;
+}
+
 /**
  * The native widget keeps a compact projection plus an idempotent completion
  * outbox.  It never writes the WebView database directly: pending actions are
@@ -37,6 +46,8 @@ export interface ScheduleWidgetPlugin {
     ownerId: string;
     actionIds: string[];
   }): Promise<{ accepted: boolean; acknowledged: number }>;
+  getPendingTodoActions(options: { ownerId: string }): Promise<{ accepted: boolean; actions: ScheduleWidgetTodoAction[] }>;
+  ackTodoActions(options: { ownerId: string; actionIds: string[] }): Promise<{ accepted: boolean; acknowledged: number }>;
   clearSnapshot(): Promise<void>;
 }
 

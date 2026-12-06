@@ -18,8 +18,8 @@ import com.getcapacitor.JSArray;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Receives exact alarms without requiring the Capacitor WebView process to be alive. */
 public class ReminderAlarmReceiver extends BroadcastReceiver {
@@ -29,22 +29,34 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
     private static final String ACTION_FIRE = "io.github.shalloweryin.semesterschedule.REMINDER_FIRE";
     private static final int MAX_DIAGNOSTICS = 80;
     private static final long HEALTH_LATE_GRACE_MS = 3 * 60_000L;
+    private static final long MISSED_REMINDER_WINDOW_MS = 15 * 60_000L;
+    private static final long RECOVERY_DELAY_MS = 5_000L;
+    // This cache is deliberately reset by process death. A saved record is not proof Android
+    // still has the alarm after a force-stop, time change, or reboot.
+    private static final Map<Integer, String> REGISTERED_ALARMS = new HashMap<>();
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent == null || !ACTION_FIRE.equals(intent.getAction())) return;
+        fire(context, intent);
+    }
+
+    private static synchronized void fire(Context context, Intent intent) {
         int id = intent.getIntExtra("id", 0);
-        String title = intent.getStringExtra("title");
-        String body = intent.getStringExtra("body");
-        String key = intent.getStringExtra("key");
         JSONObject record = findRecord(context, id);
+        if (record == null) return;
+        long triggerAt = record.optLong("triggerAt");
+        if (intent.getLongExtra("triggerAt", triggerAt) != triggerAt) return;
+        String key = record.optString("key", "");
         long receivedAt = System.currentTimeMillis();
-        boolean repeatingHealth = record != null && record.optInt("repeatIntervalMinutes") > 0;
-        recordDiagnostic(context, "received", id, key == null ? "" : key);
+        boolean repeatingHealth = record.optInt("repeatIntervalMinutes") > 0;
+        recordDiagnostic(context, "received", id, key);
+        cancelAlarm(context, id);
         removeRecord(context, id);
-        if (!repeatingHealth || receivedAt - record.optLong("triggerAt") <= HEALTH_LATE_GRACE_MS) {
-            postNotification(context, id, title, body, key);
+        if (!repeatingHealth || receivedAt - triggerAt <= HEALTH_LATE_GRACE_MS) {
+            postNotification(context, id, record.optString("title"), record.optString("body"), key);
         } else {
-            recordDiagnostic(context, "health_late_skipped", id, String.valueOf(receivedAt - record.optLong("triggerAt")));
+            recordDiagnostic(context, "health_late_skipped", id, String.valueOf(receivedAt - triggerAt));
         }
         if (repeatingHealth) {
             try {
@@ -55,6 +67,7 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
                     record.optInt("windowEndMinutes")
                 );
                 record.put("triggerAt", nextTrigger);
+                record.put("plannedAt", nextTrigger);
                 record.put("sig", "health:" + nextTrigger);
                 upsertAndSchedule(context, record);
             } catch (Exception error) {
@@ -72,6 +85,7 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
             record.put("key", key == null ? "" : key);
             record.put("sig", sig == null ? "" : sig);
             record.put("triggerAt", triggerAt);
+            record.put("plannedAt", triggerAt);
         } catch (Exception ignored) {
             // Values above are primitive and safe for JSONObject.
         }
@@ -80,42 +94,59 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
 
     public static synchronized void reconcile(Context context, JSArray desired) throws Exception {
         JSONArray current = readRecords(context);
-        Set<Integer> desiredIds = new HashSet<>();
+        Map<Integer, JSONObject> previous = new HashMap<>();
+        for (int index = 0; index < current.length(); index += 1) {
+            JSONObject record = current.optJSONObject(index);
+            if (record != null) previous.put(record.optInt("id"), record);
+        }
+        long now = System.currentTimeMillis();
         JSONArray next = new JSONArray();
         for (int index = 0; index < desired.length(); index += 1) {
             JSONObject item = desired.getJSONObject(index);
             int id = item.getInt("id");
             long triggerAt = item.getLong("triggerAt");
-            if (triggerAt <= System.currentTimeMillis()) continue;
-            JSONObject record = createRecord(
-                id,
-                item.optString("title", "日程提醒"),
-                item.optString("body", "你有一条日程提醒"),
-                item.optString("key", ""),
-                item.optString("sig", ""),
-                triggerAt
-            );
-            desiredIds.add(id);
+            JSONObject record;
+            if (triggerAt > now) {
+                record = createRecord(id, item.optString("title", "日程提醒"), item.optString("body", "你有一条日程提醒"),
+                    item.optString("key", ""), item.optString("sig", ""), triggerAt);
+            } else {
+                record = previous.get(id);
+                if (now - triggerAt > MISSED_REMINDER_WINDOW_MS || !sameReminder(record, item)) continue;
+                // A pending expired occurrence was already arranged. Keep it if Android can
+                // still deliver it, or re-arm it once after the process or system recovers.
+                record.put("plannedAt", triggerAt);
+                recoverDue(context, record, now);
+            }
+            previous.remove(id);
             next.put(record);
         }
-        for (int index = 0; index < current.length(); index += 1) {
-            JSONObject item = current.optJSONObject(index);
-            if (item == null) continue;
-            int id = item.optInt("id");
+        for (JSONObject item : previous.values()) {
+            long triggerAt = item.optLong("triggerAt");
             String key = item.optString("key", "");
-            if ((key.startsWith("test:") || key.startsWith("health"))
-                && item.optLong("triggerAt") > System.currentTimeMillis()
-                && !desiredIds.contains(id)) {
-                desiredIds.add(id);
+            if (key.startsWith("test:") && now - item.optLong("plannedAt", triggerAt) <= MISSED_REMINDER_WINDOW_MS) {
+                recoverDue(context, item, now);
                 next.put(item);
+            } else if (key.startsWith("health") && triggerAt > now) {
+                next.put(item);
+            } else {
+                cancelAlarm(context, item.optInt("id"));
             }
-        }
-        for (int index = 0; index < current.length(); index += 1) {
-            JSONObject item = current.optJSONObject(index);
-            if (item != null && !desiredIds.contains(item.optInt("id"))) cancelAlarm(context, item.optInt("id"));
         }
         writeRecords(context, next);
         for (int index = 0; index < next.length(); index += 1) schedule(context, next.getJSONObject(index));
+    }
+
+    private static boolean sameReminder(JSONObject saved, JSONObject desired) {
+        return saved != null && saved.optString("key").equals(desired.optString("key"))
+            && saved.optString("sig").equals(desired.optString("sig"));
+    }
+
+    private static void recoverDue(Context context, JSONObject record, long now) throws Exception {
+        long triggerAt = record.optLong("triggerAt");
+        if (triggerAt <= now && !isRegistered(context, record)) {
+            record.put("plannedAt", record.optLong("plannedAt", triggerAt));
+            record.put("triggerAt", now + RECOVERY_DELAY_MS);
+        }
     }
 
     public static synchronized void upsertAndSchedule(Context context, JSONObject record) throws Exception {
@@ -132,6 +163,7 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
     }
 
     public static synchronized void restore(Context context) {
+        REGISTERED_ALARMS.clear();
         JSONArray current = readRecords(context);
         JSONArray future = new JSONArray();
         long now = System.currentTimeMillis();
@@ -148,16 +180,19 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
                         record.optInt("windowEndMinutes")
                     );
                     record.put("triggerAt", nextTrigger);
+                    record.put("plannedAt", nextTrigger);
                     record.put("sig", "health:" + nextTrigger);
                     future.put(record);
                     schedule(context, record);
                 } else if (triggerAt > now) {
                     future.put(record);
                     schedule(context, record);
-                } else if (now - triggerAt <= 15 * 60_000L) {
-                    record.put("triggerAt", now + 5_000L);
+                } else if (now - record.optLong("plannedAt", triggerAt) <= MISSED_REMINDER_WINDOW_MS) {
+                    recoverDue(context, record, now);
                     future.put(record);
                     schedule(context, record);
+                } else {
+                    cancelAlarm(context, record.optInt("id"));
                 }
             } catch (Exception error) {
                 recordDiagnostic(context, "restore_error", record.optInt("id"), error.getClass().getSimpleName());
@@ -168,6 +203,7 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
     }
 
     private static void schedule(Context context, JSONObject record) throws Exception {
+        if (isRegistered(context, record)) return;
         AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (manager == null) throw new IllegalStateException("AlarmManager unavailable");
         int id = record.getInt("id");
@@ -178,7 +214,17 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
         } else {
             manager.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pending);
         }
+        REGISTERED_ALARMS.put(id, registrationKey(record));
         recordDiagnostic(context, "scheduled", id, String.valueOf(triggerAt));
+    }
+
+    private static String registrationKey(JSONObject record) {
+        return record.optLong("triggerAt") + "\n" + record.optString("key") + "\n" + record.optString("sig");
+    }
+
+    private static boolean isRegistered(Context context, JSONObject record) {
+        return registrationKey(record).equals(REGISTERED_ALARMS.get(record.optInt("id")))
+            && alarmIntent(context, record, PendingIntent.FLAG_NO_CREATE) != null;
     }
 
     private static PendingIntent alarmIntent(Context context, JSONObject record, int baseFlags) {
@@ -186,15 +232,14 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
         intent.setAction(ACTION_FIRE);
         int id = record.optInt("id");
         intent.putExtra("id", id);
-        intent.putExtra("title", record.optString("title", "日程提醒"));
-        intent.putExtra("body", record.optString("body", "你有一条日程提醒"));
-        intent.putExtra("key", record.optString("key", ""));
+        intent.putExtra("triggerAt", record.optLong("triggerAt"));
         int flags = baseFlags;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getBroadcast(context, id, intent, flags);
     }
 
     private static void cancelAlarm(Context context, int id) {
+        REGISTERED_ALARMS.remove(id);
         AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         JSONObject record = createRecord(id, "", "", "", "", 0);
         PendingIntent pending = alarmIntent(context, record, PendingIntent.FLAG_NO_CREATE);
@@ -217,6 +262,14 @@ public class ReminderAlarmReceiver extends BroadcastReceiver {
         cancelAlarm(context, id);
         removeRecord(context, id);
         recordDiagnostic(context, "cancelled", id, "");
+    }
+
+    public static synchronized void cancelByKey(Context context, String key) {
+        JSONArray current = readRecords(context);
+        for (int index = 0; index < current.length(); index++) {
+            JSONObject record = current.optJSONObject(index);
+            if (record != null && key.equals(record.optString("key"))) cancelById(context, record.optInt("id"));
+        }
     }
 
     private static synchronized void removeRecord(Context context, int id) {

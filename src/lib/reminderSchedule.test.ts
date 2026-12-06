@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Anniversary, EventItem, EventOccurrenceState, TodoItem } from "../types";
 import { dateAtProductTime, productDateTimeParts } from "./date";
 import {
+  computeRecentlyDueReminders,
   computeScheduledReminders,
   MAX_SCHEDULED_REMINDERS,
   reminderNotificationId
@@ -98,6 +99,22 @@ function todo(overrides: Partial<TodoItem> = {}): TodoItem {
 }
 
 const NOW = dateAtProductTime("2026-07-05", "08:00");
+
+it("原生恢复跨上海午夜仍有效的提醒，并跳过已完成、很早到期或未到期的待办", () => {
+  const now = dateAtProductTime("2026-07-06", "00:05");
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+  const recent = computeRecentlyDueReminders({
+    events: [event({ start_time: "23:56", end_time: "23:59", reminder_minutes_before: 0 })],
+    anniversaries: [], occurrenceStates: [],
+    todos: [
+      todo({ reminder_at: at(-10) }),
+      todo({ id: "old", reminder_at: at(-20) }),
+      todo({ id: "done", reminder_at: at(-8), completed_at: at(-1) }),
+      todo({ id: "future", reminder_at: at(1) })
+    ]
+  }, now);
+  expect(recent.map(({ key }) => key)).toEqual(["todo:todo-1", "event:event-1:2026-07-05"]);
+});
 
 describe("computeScheduledReminders", () => {
   it("为未来事项生成带确定性 id 的提醒", () => {

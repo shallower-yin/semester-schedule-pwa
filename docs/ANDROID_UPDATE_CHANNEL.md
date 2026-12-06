@@ -1,5 +1,7 @@
 # Android 更新分发
 
+APK 的版本名和版本码按 [版本规则](VERSIONING.md) 更新。
+
 ## 通道
 
 - 主清单：`https://schedule.nfsg.eu.cc/android/latest.json`。

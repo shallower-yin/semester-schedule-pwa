@@ -38,8 +38,11 @@ public class TodayScheduleWidgetProviderTest {
 
     @Test
     public void rowsDoNotStretchAndListViewportsAreCappedAtFiveCompactLines() throws Exception {
-        Element row = parseResource("layout/widget_list_item.xml").getDocumentElement();
-        assertEquals("22sp", row.getAttributeNS(androidNamespace(), "layout_height"));
+        Element scheduleRow = parseResource("layout/widget_list_item.xml").getDocumentElement();
+        assertEquals("22sp", scheduleRow.getAttributeNS(androidNamespace(), "layout_height"));
+        Document rows = parseResource("layout/widget_todo_list_item.xml");
+        assertEquals("22sp", rows.getDocumentElement().getAttributeNS(androidNamespace(), "layout_height"));
+        assertEquals("gone", findElementByAndroidId(rows, "@+id/widget_todo_actions").getAttributeNS(androidNamespace(), "visibility"));
         Document layout = parseResource("layout/widget_today_schedule.xml");
         for (String id : new String[] {"@+id/widget_schedule_list", "@+id/widget_todo_list"}) {
             Element list = findElementByAndroidId(layout, id);

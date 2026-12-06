@@ -40,6 +40,17 @@ describe("版本更新说明", () => {
     expect(shouldShowRelease("2026.07.18.3", release)).toBe(false);
   });
 
+  it("切换到三段版本后优先采用新网页清单，安卓仍按版本码更新", () => {
+    const legacy = { ...release, version: "2026.12.07.3", apkVersionCode: 49, apkVersion: "2026.12.07.3" };
+    const current = { ...release, version: "0.2.0", apkVersion: "0.2.0", apkVersionCode: 50 };
+    expect(shouldShowRelease(legacy.version, current)).toBe(true);
+    expect(shouldShowRelease(current.version, legacy)).toBe(false);
+    expect(shouldShowRelease("0.2.9", { ...current, version: "0.2.10" })).toBe(true);
+    const combined = combineLatestReleases([legacy, current]);
+    expect(combined).toMatchObject({ version: "0.2.0", apkVersion: "0.2.0", apkVersionCode: 50 });
+    expect(shouldShowNativeRelease({ versionCode: 49, versionName: "0.1.0.49" }, combined)).toBe(true);
+  });
+
   it("跳过当前版本后不再重复提示", () => {
     skipReleaseVersion(release.version);
     expect(shouldShowRelease("2026.07.18.1", release)).toBe(false);

@@ -46,6 +46,8 @@ export interface WidgetSnapshotDay {
 export interface WidgetSnapshotTodo {
   title: string;
   targetId?: string;
+  isPinned?: boolean;
+  updatedAt?: string;
 }
 
 export interface WidgetSnapshot {
@@ -109,10 +111,15 @@ export function buildWidgetSnapshot(
       .filter((todo) => todo.deleted_at === null && todo.completed_at === null)
       .sort(compareTodos)
       .slice(0, WIDGET_MAX_TODOS)
-      .map((todo) => ({
-        title: truncate(todo.title, 80, "未命名待办"),
-        targetId: todo.id
-      }));
+        .map((todo) => {
+          const updatedAt = Date.parse(todo.updated_at);
+          return {
+            title: truncate(todo.title, 80, "未命名待办"),
+            targetId: todo.id,
+            isPinned: todo.is_pinned,
+            updatedAt: Number.isFinite(updatedAt) ? new Date(updatedAt).toISOString() : undefined
+          };
+        });
   const todayDate = toISODate(now);
   const days = Array.from({ length: dayCount }, (_, index) => {
     const date = toISODate(addDays(now, index));

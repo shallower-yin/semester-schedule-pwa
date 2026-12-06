@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { isStableAppVersion } from "./appVersion";
 
 const viteConfig = readFileSync(resolve(process.cwd(), "vite.config.ts"), "utf8");
 const mirrorScript = readFileSync(resolve(process.cwd(), "scripts/deploy-static-mirror.mjs"), "utf8");
@@ -33,9 +34,17 @@ describe("Web 与 APK 发布版本隔离", () => {
     }
   });
 
-  it("新安装包使用高于上一版 48 的 versionCode", () => {
-    expect(androidBuild).toMatch(/versionCode\s+49\b/);
-    expect(androidBuild).toMatch(/versionName\s+"0\.1\.0\.49"/);
+  it("使用三段版本号，安装包和 APK 内页面使用同一个版本名", () => {
+    const apkVersion = JSON.parse(readFileSync(resolve(process.cwd(), "android/app/release-version.json"), "utf8"));
+    const webVersion = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")).version;
+    expect(isStableAppVersion(webVersion)).toBe(true);
+    expect(isStableAppVersion(apkVersion.versionName)).toBe(true);
+    expect(Number.isSafeInteger(apkVersion.versionCode)).toBe(true);
+    expect(apkVersion.versionCode).toBeGreaterThan(49);
+    expect(androidBuild).toContain("release-version.json");
+    expect(viteConfig).toContain("android/app/release-version.json");
+    expect(apkWorkflow).toContain('[ "$NAME" != "$WEBVIEW_VERSION" ]');
+    expect(viteConfig).not.toMatch(/dailyCommitSequence|VITE_APP_VERSION_DATE/);
   });
 
   it("APK版本和更新说明变化不会自动触发网页发布", () => {

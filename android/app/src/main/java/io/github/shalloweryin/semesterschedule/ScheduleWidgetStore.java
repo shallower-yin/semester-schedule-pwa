@@ -23,7 +23,7 @@ final class ScheduleWidgetStore {
     static final String KIND_TODO = "todo";
     static final String KIND_EVENT = "event";
     private static final String ACTIVE_OWNER = "active_owner";
-    private static final String SNAPSHOT = "snapshot";
+    static final String SNAPSHOT = "snapshot";
     private static final String OUTBOX_PREFIX = "completion_outbox.";
     private static final String HIDDEN_PREFIX = "completion_hidden.";
     private static final String SOURCE_ABSENT_OBSERVED = "sourceAbsentObserved";
@@ -48,7 +48,10 @@ final class ScheduleWidgetStore {
         editor.putString(ACTIVE_OWNER, next);
         // Outboxes are keyed by a one-way owner digest and survive account
         // switches. The visible projection must never survive such a switch.
-        if (next.isEmpty() || !next.equals(previous)) editor.remove(SNAPSHOT);
+        if (next.isEmpty() || !next.equals(previous)) {
+            editor.remove(SNAPSHOT);
+            for (String key : current.getAll().keySet()) if (key.startsWith("todo_menu.")) editor.remove(key);
+        }
         editor.commit();
     }
 
@@ -60,7 +63,8 @@ final class ScheduleWidgetStore {
         SharedPreferences current = prefs(context);
         SharedPreferences.Editor editor = current.edit().remove(SNAPSHOT).remove(ACTIVE_OWNER);
         for (String key : current.getAll().keySet()) {
-            if (key.startsWith(OUTBOX_PREFIX) || key.startsWith(HIDDEN_PREFIX)) editor.remove(key);
+            if (key.startsWith(OUTBOX_PREFIX) || key.startsWith(HIDDEN_PREFIX)
+                || key.startsWith("todo_actions.") || key.startsWith("todo_applied.") || key.startsWith("todo_menu.")) editor.remove(key);
         }
         editor.commit();
     }
@@ -101,9 +105,10 @@ final class ScheduleWidgetStore {
             }
 
             if (!validate(normalizedOwner, filtered)) return false;
+            SharedPreferences.Editor editor = current.edit();
+            ScheduleWidgetTodoActions.project(context, normalizedOwner, snapshot, filtered, editor);
             String encoded = filtered.toString();
             if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) return false;
-            SharedPreferences.Editor editor = current.edit();
             if (!encoded.equals(current.getString(SNAPSHOT, null))) editor.putString(SNAPSHOT, encoded);
             putArray(editor, outboxKey(normalizedOwner), pending);
             putArray(editor, hiddenKey(normalizedOwner), retainedHidden);
@@ -388,14 +393,16 @@ final class ScheduleWidgetStore {
             if (todos == null || todos.length() > MAX_TODOS) return false;
             for (int i = 0; i < todos.length(); i++) {
                 JSONObject todo = todos.optJSONObject(i);
-                if (todo == null || todo.length() < 1 || todo.length() > 2 || !(todo.opt("title") instanceof String)) return false;
+                if (todo == null || todo.length() < 1 || todo.length() > 4 || !(todo.opt("title") instanceof String)) return false;
                 String title = todo.optString("title", "");
                 if (title.trim().isEmpty() || title.codePointCount(0, title.length()) > 80) return false;
                 if (todo.has("targetId") && safeTargetId(todo.optString("targetId", "")).isEmpty()) return false;
+                if (todo.has("isPinned") && !(todo.opt("isPinned") instanceof Boolean)) return false;
+                if (todo.has("updatedAt") && (!(todo.opt("updatedAt") instanceof String) || parseIsoDate(todo.optString("updatedAt")) == null)) return false;
                 Iterator<String> keys = todo.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();
-                    if (!"title".equals(key) && !"targetId".equals(key)) return false;
+                    if (!"title".equals(key) && !"targetId".equals(key) && !"isPinned".equals(key) && !"updatedAt".equals(key)) return false;
                 }
             }
         }

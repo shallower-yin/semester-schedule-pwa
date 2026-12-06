@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useScheduleWidgetBridge } from "./useScheduleWidgetBridge";
 
 const bridge = vi.hoisted(() => ({
-  native: vi.fn(), activate: vi.fn(), update: vi.fn(), consume: vi.fn(), snapshot: vi.fn()
+  native: vi.fn(), activate: vi.fn(), update: vi.fn(), consume: vi.fn(), todoConsume: vi.fn(), snapshot: vi.fn()
 }));
 vi.mock("./nativeApp", () => ({ isNativeApp: bridge.native }));
 vi.mock("./scheduleWidgetPlugin", () => ({ ScheduleWidget: {
   setActiveOwner: bridge.activate, updateSnapshot: bridge.update
 } }));
 vi.mock("./widgetCompletionActions", () => ({ consumePendingWidgetCompletionActions: bridge.consume }));
+vi.mock("./widgetTodoActions", () => ({ consumePendingWidgetTodoActions: bridge.todoConsume }));
 vi.mock("./widgetSnapshot", () => ({ buildWidgetSnapshot: bridge.snapshot }));
 
 type Input = Parameters<typeof useScheduleWidgetBridge>[0];

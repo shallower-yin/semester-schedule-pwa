@@ -21,6 +21,7 @@ import { reminderTimeForOccurrence } from "./reminderTime";
 // still provide a bounded reconciliation cost for unusually dense recurring calendars.
 export const REMINDER_HORIZON_DAYS = 366;
 export const MAX_SCHEDULED_REMINDERS = 512;
+export const MISSED_NATIVE_REMINDER_WINDOW_MS = 15 * 60_000;
 
 // One-off notifications (test / health) use fixed ids reserved above the hashed range so they never
 // collide with a scheduled reminder.
@@ -220,4 +221,10 @@ export function computeScheduledReminders(input: ComputeRemindersInput): Schedul
     if (unique.length >= max) break;
   }
   return unique;
+}
+
+/** Identify still-applicable recently due alarms so native can recover only records it already holds. */
+export function computeRecentlyDueReminders(input: ComputeRemindersInput, now: Date): ScheduledReminder[] {
+  const from = new Date(now.getTime() - MISSED_NATIVE_REMINDER_WINDOW_MS);
+  return computeScheduledReminders({ ...input, now: from, horizonDays: 1 }).filter(({ at }) => at <= now);
 }

@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
-/** Run only against an isolated emulator; never overwrite an existing widget projection. */
+/** Run only against an isolated test installation with an empty widget cache. */
 @RunWith(AndroidJUnit4.class)
 public class WidgetScrollingTest {
     private static final int HOST_WIDTH_DP = 360;
@@ -50,6 +50,14 @@ public class WidgetScrollingTest {
     private int widgetId = AppWidgetManager.INVALID_APPWIDGET_ID;
 
     @Test public void scrollPastFiveCompleteCorrectRowsAndClearOnAccountSwitch() throws Exception {
+        runWidgetScenario(false);
+    }
+
+    @Test public void menuMovesAndDeletesTodoWithinTheWidget() throws Exception {
+        runWidgetScenario(true);
+    }
+
+    private void runWidgetScenario(boolean verifyEdits) throws Exception {
         context = instrumentation.getTargetContext();
         assertTrue("Use an isolated emulator with an empty widget cache",
             context.getSharedPreferences(ScheduleWidgetStore.PREFS, Context.MODE_PRIVATE).getAll().isEmpty());
@@ -83,7 +91,8 @@ public class WidgetScrollingTest {
                 WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                     Math.round(HOST_WIDTH_DP * density), Math.round(HOST_HEIGHT_DP * density),
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT);
                 params.gravity = Gravity.TOP | Gravity.LEFT;
                 windowManager = context.getSystemService(WindowManager.class);
                 windowManager.addView(view, params);
@@ -96,6 +105,10 @@ public class WidgetScrollingTest {
                 ListView todos = view.findViewById(R.id.widget_todo_list);
                 return populated(schedule, 12) && populated(todos, 12);
             }));
+            if (verifyEdits) {
+                verifyTodoActions();
+                return;
+            }
             onMain(() -> {
                 assertCompactRows(view.findViewById(R.id.widget_schedule_list));
                 assertCompactRows(view.findViewById(R.id.widget_todo_list));
@@ -161,6 +174,54 @@ public class WidgetScrollingTest {
         }
     }
 
+    private void verifyTodoActions() throws Exception {
+        onMain(() -> { todoList().setSelection(0); return null; });
+        waitUntil(() -> onMain(() -> widgetRowHas(0, R.id.widget_todo_menu)));
+        clickTodoControl(0, R.id.widget_todo_menu);
+        waitUntil(() -> onMain(() -> widgetRowHas(0, R.id.widget_todo_down)));
+        clickTodoControl(0, R.id.widget_todo_down);
+        waitUntil(() -> ScheduleWidgetTodoActions.pending(context, OWNER).length() == 1);
+        JSONArray firstOrder = ScheduleWidgetStore.read(context).getJSONArray("todos");
+        assertEquals("todo-1", firstOrder.getJSONObject(0).getString("targetId"));
+        assertEquals("todo-0", firstOrder.getJSONObject(1).getString("targetId"));
+        onMain(() -> { todoList().setSelection(1); return null; });
+        waitUntil(() -> onMain(() -> widgetRowHas(1, R.id.widget_todo_up)));
+        clickTodoControl(1, R.id.widget_todo_up);
+        waitUntil(() -> ScheduleWidgetTodoActions.pending(context, OWNER).length() == 2);
+        assertEquals("todo-0", ScheduleWidgetStore.read(context).getJSONArray("todos").getJSONObject(0).getString("targetId"));
+        onMain(() -> { todoList().setSelection(0); return null; });
+        waitUntil(() -> onMain(() -> widgetRowHas(0, R.id.widget_todo_delete)));
+        clickTodoControl(0, R.id.widget_todo_delete);
+        waitUntil(() -> onMain(() -> {
+            if (!widgetRowHas(0, R.id.widget_todo_delete)) return false;
+            TextView button = todoList().getChildAt(0).findViewById(R.id.widget_todo_delete);
+            return context.getString(R.string.widget_todo_confirm_delete).contentEquals(button.getText());
+        }));
+        assertEquals(12, ScheduleWidgetStore.read(context).getJSONArray("todos").length());
+        clickTodoControl(0, R.id.widget_todo_delete);
+        waitUntil(() -> ScheduleWidgetTodoActions.pending(context, OWNER).length() == 3);
+        assertEquals(-1, ScheduleWidgetTodoActions.indexOf(ScheduleWidgetStore.read(context).getJSONArray("todos"), "todo-0"));
+    }
+
+    private ListView todoList() { return view.findViewById(R.id.widget_todo_list); }
+
+    private boolean widgetRowHas(int position, int controlId) {
+        layout();
+        ListView list = todoList();
+        View row = list.getChildAt(position - list.getFirstVisiblePosition());
+        if (row == null) return false;
+        View control = row.findViewById(controlId);
+        return control != null && control.isShown();
+    }
+
+    private void clickTodoControl(int position, int controlId) {
+        onMain(() -> {
+            ListView list = todoList();
+            assertTrue(list.getChildAt(position - list.getFirstVisiblePosition()).findViewById(controlId).performClick());
+            return null;
+        });
+    }
+
     private JSONObject snapshot() throws Exception {
         JSONArray days = new JSONArray();
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
@@ -176,7 +237,8 @@ public class WidgetScrollingTest {
             days.put(new JSONObject().put("date", date).put("items", items));
         }
         JSONArray todos = new JSONArray();
-        for (int index = 0; index < 12; index++) todos.put(new JSONObject().put("title", "Todo " + (index + 1)).put("targetId", "todo-" + index));
+        for (int index = 0; index < 12; index++) todos.put(new JSONObject().put("title", "Todo " + (index + 1))
+            .put("targetId", "todo-" + index).put("isPinned", false));
         return new JSONObject().put("schema", 1).put("ownerDigest", OWNER).put("timezone", "Asia/Shanghai")
             .put("generatedAt", Instant.now().toString()).put("validUntil", Instant.now().plusSeconds(172800).toString())
             .put("days", days).put("todos", todos);
@@ -215,7 +277,11 @@ public class WidgetScrollingTest {
         for (int index = 0; index < list.getChildCount(); index++) {
             View row = list.getChildAt(index);
             assertEquals("Row height must not grow with widget height", expected, row.getHeight());
-            if (index > 0) assertEquals("No extra gap between items", list.getChildAt(index - 1).getBottom(), row.getTop());
+            if (index > 0) {
+                // Honor's ListView can round adjacent edges to overlapping pixels at its density.
+                int gap = row.getTop() - list.getChildAt(index - 1).getBottom();
+                assertTrue("No gap or overlap beyond one pixel of rounding, got " + gap, Math.abs(gap) <= 1);
+            }
         }
     }
 

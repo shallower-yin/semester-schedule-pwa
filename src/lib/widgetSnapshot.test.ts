@@ -170,12 +170,12 @@ describe("Android 小组件日程快照", () => {
     }, dateAtProductTime("2026-08-30", "08:00"), { days: 1 });
 
     expect(snapshot.todos).toEqual([
-      { title: "置顶第一", targetId: "pinned-first" },
-      { title: "置顶稍后", targetId: "pinned-later" },
-      { title: "普通第一", targetId: "normal-first" },
-      { title: "普通稍后", targetId: "normal-later" }
+      { title: "置顶第一", targetId: "pinned-first", isPinned: true, updatedAt: baseFields.updated_at },
+      { title: "置顶稍后", targetId: "pinned-later", isPinned: true, updatedAt: baseFields.updated_at },
+      { title: "普通第一", targetId: "normal-first", isPinned: false, updatedAt: baseFields.updated_at },
+      { title: "普通稍后", targetId: "normal-later", isPinned: false, updatedAt: baseFields.updated_at }
     ]);
-    expect(Object.keys(snapshot.todos![0])).toEqual(["title", "targetId"]);
+    expect(Object.keys(snapshot.todos![0])).toEqual(["title", "targetId", "isPinned", "updatedAt"]);
     expect(JSON.stringify(snapshot)).not.toContain("bob");
     expect(JSON.stringify(snapshot)).not.toContain("已完成");
     expect(JSON.stringify(snapshot)).not.toContain("已删除");
@@ -201,7 +201,7 @@ describe("Android 小组件日程快照", () => {
     expect(snapshot.days[0].items).toHaveLength(20);
     expect(snapshot.days[0].items.some(item => item.targetId === "event-19")).toBe(true);
     expect(snapshot.todos).toHaveLength(20);
-    expect(snapshot.todos?.at(-1)).toEqual({ title: "待办 19", targetId: "todo-19" });
+    expect(snapshot.todos?.at(-1)).toEqual({ title: "待办 19", targetId: "todo-19", isPinned: false, updatedAt: baseFields.updated_at });
   });
   it("先过滤已完成日程再截取，避免前面已完成的事项挤掉未完成事项", () => {
     const snapshot = buildWidgetSnapshot({

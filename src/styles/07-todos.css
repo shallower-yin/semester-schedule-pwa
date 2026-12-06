@@ -32,14 +32,6 @@
   margin: 0 0 3px;
 }
 
-.todo-heading p {
-  margin: 0;
-}
-
-.todo-heading p strong {
-  color: var(--primary);
-}
-
 .todo-toolbar {
   display: flex;
   align-items: center;
@@ -185,6 +177,25 @@
 .todo-list {
   display: grid;
   gap: 9px;
+}
+
+.todo-list .todo-card-body {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.todo-list.sorting {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.todo-list.sorting .todo-card { pointer-events: none; }
+
+.todo-card.dragging {
+  z-index: 12;
+  box-shadow: 0 12px 28px rgb(33 48 78 / 22%);
+  outline: 2px solid var(--primary);
+  transition: box-shadow 0.16s;
 }
 
 .todo-card {

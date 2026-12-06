@@ -1,4 +1,5 @@
 import { appMirrorApkPath, appMirrorApkUrl, appMirrorReleaseUrl, appStaticReleaseUrl, resolveReleaseApkUrl } from "./appHosting";
+import { isLegacyDateAppVersion, isStableAppVersion } from "./appVersion";
 
 export interface AppRelease {
   version: string;
@@ -136,6 +137,9 @@ export function appUpdateEntryStatus(input: {
 }
 
 export function compareVersions(left: string, right: string): number {
+  // Calendar-numbered manifests may still be served by a mirror during migration.
+  if (isStableAppVersion(left) && isLegacyDateAppVersion(right)) return 1;
+  if (isLegacyDateAppVersion(left) && isStableAppVersion(right)) return -1;
   const leftParts = left.split(/[.\-+_]/).map((part) => Number.parseInt(part, 10) || 0);
   const rightParts = right.split(/[.\-+_]/).map((part) => Number.parseInt(part, 10) || 0);
   const length = Math.max(leftParts.length, rightParts.length);

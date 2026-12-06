@@ -1,5 +1,11 @@
 apply plugin: 'com.android.application'
 
+def appRelease = new groovy.json.JsonSlurper().parse(file('release-version.json'))
+if (!(appRelease.versionName instanceof String) || !(appRelease.versionName ==~ /(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)/)
+        || !(appRelease.versionCode instanceof Integer) || appRelease.versionCode <= 0 || appRelease.versionCode > 2100000000) {
+    throw new GradleException('release-version.json requires a major.minor.patch versionName and a positive Android versionCode.')
+}
+
 android {
     namespace = "io.github.shalloweryin.semesterschedule"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +13,8 @@ android {
         applicationId "io.github.shalloweryin.semesterschedule"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 49
-        versionName "0.1.0.49"
+        versionCode appRelease.versionCode
+        versionName appRelease.versionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

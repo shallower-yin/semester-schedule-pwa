@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { isNativeApp } from "./nativeApp";
 import { ScheduleWidget } from "./scheduleWidgetPlugin";
 import { consumePendingWidgetCompletionActions } from "./widgetCompletionActions";
+import { consumePendingWidgetTodoActions } from "./widgetTodoActions";
 import { buildWidgetSnapshot, type WidgetSnapshotInput } from "./widgetSnapshot";
 
 interface ScheduleWidgetBridgeInput extends WidgetSnapshotInput {
@@ -23,6 +24,7 @@ export function useScheduleWidgetBridge(input: ScheduleWidgetBridgeInput): void 
       try {
         await ScheduleWidget.setActiveOwner({ ownerId });
         if (!cancelled) await consumePendingWidgetCompletionActions(ownerId);
+        if (!cancelled) await consumePendingWidgetTodoActions(ownerId);
       } catch {
         // Older Android shells do not expose this optional bridge.
       }

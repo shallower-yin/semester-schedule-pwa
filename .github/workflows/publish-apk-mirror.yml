@@ -156,7 +156,13 @@ jobs:
             echo "::error::APK versionCode $CODE must be greater than published versionCode ${PUBLISHED_APK_CODE:-0}."
             exit 1
           fi
-          echo "Release manifest OK (debuggable=false, versionCode=$CODE)"
+          NAME="$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" /tmp/apk-badging.txt)"
+          WEBVIEW_VERSION="$(node -p "require('./dist/release.json').version")"
+          if [ -z "$NAME" ] || [ "$NAME" != "$WEBVIEW_VERSION" ]; then
+            echo "::error::APK versionName and embedded release version differ ($NAME vs $WEBVIEW_VERSION)."
+            exit 1
+          fi
+          echo "Release manifest OK (debuggable=false, versionName=$NAME, versionCode=$CODE)"
           SHA=$(sha256sum "$OUT" | awk '{print tolower($1)}')
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"

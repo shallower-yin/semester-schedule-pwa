@@ -191,7 +191,7 @@ function formatBackupDateTime(value: string | null): string {
 }
 
 export default function App() {
-  const appVersion = `版本 ${__APP_VERSION__} · 提交 ${__APP_COMMIT__}`;
+  const appVersion = __APP_VERSION__;
   const [page, setPage] = useState<Page>("today");
 
   const [todoCreateRequest, setTodoCreateRequest] = useState<string | null>(null);
@@ -637,6 +637,7 @@ export default function App() {
   }, [user?.id, pendingChanges]);
 
   useEffect(() => {
+    if (isNativeApp() && !authReady) return;
     const check = () => void Promise.allSettled([
       checkDueLocalReminders(ownerId),
       checkDueHealthReminder(ownerId)
@@ -651,11 +652,12 @@ export default function App() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [ownerId]);
+  }, [authReady, ownerId]);
 
   useEffect(() => {
+    if (!authReady) return;
     void refreshNativeReminderSchedule(ownerId);
-  }, [ownerId, courses, schedules, cancellations, periods, semesters]);
+  }, [authReady, ownerId, courses, schedules, cancellations, periods, semesters]);
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;

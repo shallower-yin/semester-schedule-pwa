@@ -20,6 +20,7 @@ import {
 } from "./nativeReminders";
 import {
   computeScheduledReminders,
+  computeRecentlyDueReminders,
   computeCourseReminders,
   formatEventReminderBody,
   formatTodoReminderBody,
@@ -519,8 +520,13 @@ async function rescheduleNativeRemindersForGeneration(ownerId: string, generatio
     loadCourseReminderInput(ownerId)
   ]);
   if (!isCurrent()) return 0;
-  const reminders = computeScheduledReminders({ events, anniversaries, occurrenceStates, todos, ...courseInput });
-  const scheduledCount = await syncNativeReminders(reminders);
+  const input = { events, anniversaries, occurrenceStates, todos, ...courseInput };
+  const now = new Date();
+  const reminders = computeScheduledReminders({ ...input, now });
+  // Native can restore only alarms it had already stored. This short lookback proves the
+  // original reminder still applies, so an edit, completion, or deletion still cancels it.
+  const recentlyDue = computeRecentlyDueReminders(input, now);
+  const scheduledCount = await syncNativeReminders([...reminders, ...recentlyDue]);
   // A newer owner refresh is queued behind this one.  Let it become the final
   // OS state and do not let the stale run replace the shared health schedule.
   if (!isCurrent()) return scheduledCount;

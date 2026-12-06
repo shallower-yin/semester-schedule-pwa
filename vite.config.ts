@@ -4,6 +4,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isStableAppVersion } from "./src/lib/appVersion.ts";
 
 export default defineConfig(({ command, mode }) => {
   const publicBuildEnv = { ...loadEnv(mode, process.cwd(), "VITE_"), ...process.env };
@@ -15,9 +16,7 @@ export default defineConfig(({ command, mode }) => {
   const appStartUrl = process.env.VITE_APP_START_URL?.trim() || base;
   const appUrl = process.env.VITE_APP_URL?.trim() || "";
   const outDir = process.env.VITE_OUT_DIR?.trim() || "dist";
-  const releaseDate = process.env.VITE_APP_VERSION_DATE ?? formatShanghaiDate();
-  const releaseSequence = process.env.VITE_APP_VERSION_SEQUENCE ?? dailyCommitSequence(releaseDate);
-  const appVersion = `${releaseDate}.${releaseSequence}`;
+  const appVersion = loadAppVersion(isAndroid);
   const appCommit = shortCommitHash();
   assertReleaseNotesMatchCurrentCommit();
   const releaseNotes = loadReleaseNotes();
@@ -180,26 +179,12 @@ function assertCloudBuildConfiguration(env: Record<string, string | undefined>):
   }
 }
 
-function formatShanghaiDate(date = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(date);
-  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
-  return `${value("year")}.${value("month")}.${value("day")}`;
-}
-
-function dailyCommitSequence(releaseDate: string): string {
-  const [year, month, day] = releaseDate.split(".").map(Number);
-  if (!year || !month || !day) return "1";
-  const start = `${pad(year)}-${pad(month)}-${pad(day)} 00:00:00 +0800`;
-  const nextDate = new Date(Date.UTC(year, month - 1, day + 1));
-  const end = `${pad(nextDate.getUTCFullYear())}-${pad(nextDate.getUTCMonth() + 1)}-${pad(nextDate.getUTCDate())} 00:00:00 +0800`;
-  const count = runGit(["rev-list", "--count", `--since=${start}`, `--until=${end}`, "HEAD"]);
-  const numeric = Number(count);
-  return Number.isFinite(numeric) && numeric > 0 ? String(numeric) : "1";
+function loadAppVersion(isAndroid: boolean): string {
+  const source = isAndroid ? "android/app/release-version.json" : "package.json";
+  const metadata = JSON.parse(readFileSync(new URL(source, import.meta.url), "utf8"));
+  const version = isAndroid ? metadata.versionName : metadata.version;
+  if (!isStableAppVersion(version)) throw new Error(`${source} 须使用主版本.次版本.修订版格式。`);
+  return version;
 }
 
 function shortCommitHash(): string {
@@ -212,10 +197,6 @@ function runGit(args: string[]): string {
   } catch {
     return "";
   }
-}
-
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
 }
 
 function loadReleaseNotes(): { title: string; notes: string[] } {

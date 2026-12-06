@@ -150,6 +150,31 @@ public class ScheduleWidgetPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getPendingTodoActions(PluginCall call) {
+        String owner = digestOwner(ownerFrom(call));
+        JSObject result = new JSObject();
+        boolean accepted = !owner.isEmpty() && owner.equals(ScheduleWidgetStore.activeOwner(getContext()));
+        result.put("accepted", accepted);
+        try {
+            result.put("actions", new JSArray(ScheduleWidgetTodoActions.pending(getContext(), owner).toString()));
+        } catch (Exception ignored) { result.put("actions", new JSArray()); }
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void ackTodoActions(PluginCall call) {
+        String owner = digestOwner(ownerFrom(call));
+        JSObject result = new JSObject();
+        boolean accepted = !owner.isEmpty() && owner.equals(ScheduleWidgetStore.activeOwner(getContext()));
+        result.put("accepted", accepted);
+        Set<String> ids = new HashSet<>();
+        JSArray values = call.getArray("actionIds", new JSArray());
+        for (int i = 0; i < values.length() && ids.size() < 100; i++) ids.add(values.optString(i, ""));
+        result.put("acknowledged", accepted ? ScheduleWidgetTodoActions.acknowledge(getContext(), owner, ids) : 0);
+        call.resolve(result);
+    }
+
+    @PluginMethod
     public void clearSnapshot(PluginCall call) {
         ScheduleWidgetStore.clear(getContext());
         TodayScheduleWidgetProvider.updateAll(getContext());

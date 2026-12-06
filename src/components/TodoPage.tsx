@@ -21,6 +21,8 @@ import { dateAtProductTime, productDateTimeParts } from "../lib/date";
 import { syncFields } from "../lib/identity";
 import { enableNotifications, refreshNativeReminderSchedule } from "../lib/notifications";
 import { showToast } from "../lib/toast";
+import { compareTodoOrder, reorderTodo } from "../lib/todoOrder";
+import { useTodoDragSort } from "../lib/useTodoDragSort";
 import type { TodoItem } from "../types";
 import { Modal } from "./Modal";
 
@@ -113,7 +115,7 @@ export function TodoPage({
     !normalizedQuery || todo.title.toLocaleLowerCase("zh-CN").includes(normalizedQuery)
   )), [normalizedQuery, todos]);
   const incompleteTodos = useMemo(
-    () => matchingTodos.filter((todo) => !todo.completed_at).sort(compareTodos),
+    () => matchingTodos.filter((todo) => !todo.completed_at).sort(compareTodoOrder),
     [matchingTodos]
   );
   const completedTodos = useMemo(
@@ -237,16 +239,14 @@ export function TodoPage({
     const index = section.findIndex((item) => item.id === todo.id);
     const targetIndex = index + direction;
     if (index < 0 || targetIndex < 0 || targetIndex >= section.length) return;
-    const reordered = [...section];
-    [reordered[index], reordered[targetIndex]] = [reordered[targetIndex], reordered[index]];
+    await dropTodo(todo, section[targetIndex]);
+  }
+
+  async function dropTodo(todo: TodoItem, target: TodoItem) {
+    if (normalizedQuery) return;
+    setOpenMenuId(null);
     await runTodoAction(todo, async () => {
-      for (let orderIndex = 0; orderIndex < reordered.length; orderIndex += 1) {
-        const item = reordered[orderIndex];
-        const sortOrder = (orderIndex + 1) * SORT_ORDER_STEP;
-        if (item.sort_order === sortOrder) continue;
-        await putRecordAndQueue("todos", { ...item, ...syncFields(item), sort_order: sortOrder });
-      }
-      showToast(direction < 0 ? "待办已上移。" : "待办已下移。", "success");
+      await reorderTodo(ownerId, todo.id, target.id);
     }, "调整待办顺序失败，请稍后重试。");
   }
 
@@ -259,7 +259,6 @@ export function TodoPage({
           <span className="todo-heading-icon" aria-hidden="true"><Check size={22} /></span>
           <div>
             <h1>待办</h1>
-            <p>还有 <strong>{incompleteCount}</strong> 项未完成，先从眼前的一件开始。</p>
           </div>
         </div>
         <button type="button" className="button primary compact todo-heading-add" onClick={() => openEditor()}>
@@ -291,6 +290,7 @@ export function TodoPage({
           >
             {incompleteTodos.length ? (
               <TodoList
+                key={ownerId}
                 todos={incompleteTodos}
                 allowManualMove={!normalizedQuery}
                 busyId={busyId}
@@ -302,6 +302,7 @@ export function TodoPage({
                 onCopy={copyTodo}
                 onDelete={deleteTodo}
                 onMove={moveTodo}
+                onDrop={dropTodo}
               />
             ) : incompleteCount === 0 && completedTodos.length > 0 && !query ? (
               <div className="todo-cleared-state">
@@ -330,6 +331,7 @@ export function TodoPage({
                 onCopy={copyTodo}
                 onDelete={deleteTodo}
                 onMove={moveTodo}
+                onDrop={dropTodo}
               />
             ) : <p className="todo-section-empty">完成的待办会收在这里。</p>}
           </TodoSection>
@@ -406,23 +408,28 @@ interface TodoListProps {
   onCopy: (todo: TodoItem) => Promise<void>;
   onDelete: (todo: TodoItem) => Promise<void>;
   onMove: (todo: TodoItem, direction: -1 | 1) => Promise<void>;
+  onDrop: (todo: TodoItem, target: TodoItem) => Promise<void>;
 }
 
 function TodoList(props: TodoListProps) {
+  const drag = useTodoDragSort(props.todos, props.allowManualMove && !props.busyId && !props.openMenuId, props.onDrop);
+  const pinnedCount = useMemo(() => props.todos.filter((todo) => todo.is_pinned).length, [props.todos]);
   return (
-    <div className="todo-list" role="list">
+    <div ref={drag.listRef} className={`todo-list ${drag.draggingId ? "sorting" : ""}`} role="list">
       {props.todos.map((todo, index) => {
-        const samePinGroup = props.todos.filter((item) => item.is_pinned === todo.is_pinned);
-        const pinIndex = samePinGroup.findIndex((item) => item.id === todo.id);
+        const firstInGroup = todo.is_pinned ? 0 : pinnedCount;
+        const endOfGroup = todo.is_pinned ? pinnedCount : props.todos.length;
         return (
           <TodoCard
             key={todo.id}
             todo={todo}
+            dragging={drag.draggingId === todo.id}
+            dragStyle={drag.styleFor(todo.id)}
             busy={props.busyId === todo.id}
             menuOpen={props.openMenuId === todo.id}
             showMoveActions={props.allowManualMove}
-            canMoveUp={props.allowManualMove && pinIndex > 0}
-            canMoveDown={props.allowManualMove && pinIndex >= 0 && pinIndex < samePinGroup.length - 1}
+            canMoveUp={props.allowManualMove && index > firstInGroup}
+            canMoveDown={props.allowManualMove && index < endOfGroup - 1}
             onMenuToggle={() => props.onMenuToggle(todo.id)}
             onEdit={() => props.onEdit(todo)}
             onToggleCompleted={() => props.onToggleCompleted(todo)}
@@ -439,6 +446,8 @@ function TodoList(props: TodoListProps) {
 
 interface TodoCardProps {
   todo: TodoItem;
+  dragging: boolean;
+  dragStyle?: CSSProperties;
   busy: boolean;
   menuOpen: boolean;
   showMoveActions: boolean;
@@ -455,6 +464,8 @@ interface TodoCardProps {
 
 function TodoCard({
   todo,
+  dragging,
+  dragStyle,
   busy,
   menuOpen,
   showMoveActions,
@@ -475,8 +486,9 @@ function TodoCard({
   return (
     <article
       role="listitem"
-      className={`todo-card ${completed ? "completed" : ""} ${busy ? "busy" : ""} ${menuOpen ? "menu-open" : ""}`}
-      style={{ "--todo-card-color": normalizeTodoColor(todo.color) } as CSSProperties}
+      data-todo-id={todo.id}
+      className={`todo-card ${completed ? "completed" : ""} ${busy ? "busy" : ""} ${menuOpen ? "menu-open" : ""} ${dragging ? "dragging" : ""}`}
+      style={{ "--todo-card-color": normalizeTodoColor(todo.color), ...dragStyle } as CSSProperties}
     >
       <button
         type="button"
@@ -697,12 +709,6 @@ function TodoEditor({ ownerId, todo, allTodos, onClose }: TodoEditorProps) {
       </form>
     </Modal>
   );
-}
-
-function compareTodos(left: TodoItem, right: TodoItem): number {
-  if (left.is_pinned !== right.is_pinned) return left.is_pinned ? -1 : 1;
-  if (left.sort_order !== right.sort_order) return left.sort_order - right.sort_order;
-  return left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id);
 }
 
 function compareCompletedTodos(left: TodoItem, right: TodoItem): number {

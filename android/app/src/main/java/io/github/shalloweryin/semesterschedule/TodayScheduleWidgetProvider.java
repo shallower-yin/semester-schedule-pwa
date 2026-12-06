@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Build;
 import android.view.View;
 import android.widget.RemoteViews;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -33,6 +34,7 @@ public class TodayScheduleWidgetProvider extends AppWidgetProvider {
     private static final String EXTRA_KIND = "completion_kind";
     private static final String EXTRA_TARGET_ID = "completion_target_id";
     private static final String EXTRA_OCCURRENCE_DATE = "completion_occurrence_date";
+    private static final String EXTRA_TODO_COMMAND = "widget_todo_command";
     private static final TimeZone SHANGHAI = TimeZone.getTimeZone("Asia/Shanghai");
     private static final String DATE_FORMAT = "yyyy-MM-dd";
     private static final ExecutorService LIST_REFRESH = Executors.newSingleThreadExecutor();
@@ -57,6 +59,11 @@ public class TodayScheduleWidgetProvider extends AppWidgetProvider {
         if (ACTION_WIDGET_ITEM.equals(action)) {
             String owner = ScheduleWidgetStore.activeOwner(context);
             if (owner.isEmpty() || !owner.equals(intent.getStringExtra(EXTRA_OWNER))) return;
+            String command = intent.getStringExtra(EXTRA_TODO_COMMAND);
+            if (command != null) {
+                handleTodoCommand(context, intent, owner, command);
+                return;
+            }
             String key = intent.getStringExtra(EXTRA_OPEN_KEY);
             if ("route:today".equals(key) || "route:todos".equals(key)) {
                 Intent open = new Intent(Intent.ACTION_VIEW,
@@ -179,6 +186,42 @@ public class TodayScheduleWidgetProvider extends AppWidgetProvider {
         return new Intent().putExtra(EXTRA_OWNER, owner).putExtra(EXTRA_KIND, kind)
             .putExtra(EXTRA_TARGET_ID, targetId).putExtra(EXTRA_OCCURRENCE_DATE, date)
             .putExtra(EXTRA_ACTION_ID, ScheduleWidgetStore.completionActionId(owner, kind, targetId, date));
+    }
+
+    static Intent todoCommandIntent(String owner, String targetId, String command) {
+        return new Intent().putExtra(EXTRA_OWNER, owner).putExtra(EXTRA_TARGET_ID, targetId)
+            .putExtra(EXTRA_TODO_COMMAND, command);
+    }
+
+    private static void handleTodoCommand(Context context, Intent intent, String owner, String command) {
+        int widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
+        AppWidgetManager manager = AppWidgetManager.getInstance(context);
+        int[] widgets = manager.getAppWidgetIds(new ComponentName(context, TodayScheduleWidgetProvider.class));
+        boolean validWidget = false;
+        for (int id : widgets) {
+            if (id == widgetId) validWidget = true;
+        }
+        if (!validWidget) return;
+        String target = intent.getStringExtra(EXTRA_TARGET_ID);
+        JSONObject snapshot = ScheduleWidgetStore.read(context);
+        if (ScheduleWidgetTodoActions.indexOf(findTodos(snapshot), target) < 0) return;
+        String current = ScheduleWidgetTodoActions.menu(context, owner, widgetId);
+        boolean changed = false;
+        if ("menu".equals(command)) {
+            ScheduleWidgetTodoActions.setMenu(context, owner, widgetId, target.equals(current) ? "" : target);
+        } else if ("close".equals(command)) {
+            ScheduleWidgetTodoActions.setMenu(context, owner, widgetId, "");
+        } else if ("delete".equals(command) && target.equals(current)) {
+            ScheduleWidgetTodoActions.setMenu(context, owner, widgetId, "delete:" + target);
+        } else if (("confirmDelete".equals(command) && ("delete:" + target).equals(current))
+            || (("up".equals(command) || "down".equals(command)) && target.equals(current))) {
+            changed = ScheduleWidgetTodoActions.enqueue(context, owner, target,
+                "confirmDelete".equals(command) ? "delete" : "move", "up".equals(command) ? -1 : 1);
+            if (!changed) Toast.makeText(context, R.string.widget_todo_action_failed, Toast.LENGTH_SHORT).show();
+            else if ("confirmDelete".equals(command)) ScheduleWidgetTodoActions.setMenu(context, owner, widgetId, "");
+        }
+        int[] toRefresh = changed ? widgets : new int[] { widgetId };
+        LIST_REFRESH.execute(() -> manager.notifyAppWidgetViewDataChanged(toRefresh, R.id.widget_todo_list));
     }
 
     static JSONArray findTodayItems(JSONObject snapshot) {

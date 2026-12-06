@@ -155,7 +155,7 @@ async function cleanLegacyCapacitorPending(): Promise<void> {
 
 // Reconciles the OS's pending notifications with the desired set: cancels reminders that no longer
 // apply, (re)schedules new or edited ones, and leaves unchanged ones untouched so there is no churn
-// on the periodic sync. Reserved one-off ids (test/health) are never touched. Returns the desired count.
+// on the periodic sync. Recently due entries are recovery candidates, not new alarms.
 export async function syncNativeReminders(reminders: ScheduledReminder[]): Promise<number> {
   if (!isNativeApp()) return 0;
   if ((await ensureNativeReminderPermission(false)) !== "granted") return 0;
@@ -175,9 +175,11 @@ export async function syncNativeReminders(reminders: ScheduledReminder[]): Promi
       BRIDGE_TIMEOUT_MS,
       "注册原生提醒超时"
     );
-    const verifiedCount = Math.max(0, result.scheduledCount ?? reminders.length);
-    if (verifiedCount !== reminders.length) {
-      lastNativeReminderError = `系统仅保存了 ${verifiedCount}/${reminders.length} 条提醒`;
+    const now = Date.now();
+    const futureCount = reminders.filter(({ at }) => at.getTime() > now).length;
+    const verifiedCount = Math.max(0, result.scheduledCount ?? futureCount);
+    if (verifiedCount < futureCount) {
+      lastNativeReminderError = `系统仅保存了 ${verifiedCount}/${futureCount} 条提醒`;
     } else {
       lastNativeReminderError = null;
     }
