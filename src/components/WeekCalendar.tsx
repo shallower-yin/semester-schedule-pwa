@@ -1,5 +1,5 @@
 import { Ban, BookOpen, CheckCircle2, Circle, Plus } from "lucide-react";
-import type { CSSProperties, PointerEvent, TouchEvent } from "react";
+import type { CSSProperties, HTMLAttributes, PointerEvent, TouchEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { WEEKDAY_NAMES } from "../data/defaults";
 import { putRecordAndQueue } from "../db";
@@ -48,7 +48,8 @@ interface WeekCalendarProps extends WeekCalendarInput {
 
 export function WeekCalendar(props: WeekCalendarProps) {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 900px)").matches);
-  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const suppressSwipeClick = useRef(false);
   const quickAddTimer = useRef<number | null>(null);
   const quickAddOrigin = useRef<{ x: number; y: number } | null>(null);
   const suppressNextBlankClick = useRef(false);
@@ -57,7 +58,7 @@ export function WeekCalendar(props: WeekCalendarProps) {
     const update = () => setIsMobile(media.matches);
     update();
     media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
+    return () => { media.removeEventListener("change", update); clearQuickAddTimer(); };
   }, []);
   async function toggleClassCancellation(schedule: CourseSchedule, date: Date, courseName: string) {
     const occurrenceDate = toISODate(date);
@@ -107,6 +108,7 @@ export function WeekCalendar(props: WeekCalendarProps) {
     quickAddTimer.current = window.setTimeout(() => {
       quickAddTimer.current = null;
       quickAddOrigin.current = null;
+      touchStart.current = null;
       suppressNextBlankClick.current = true;
       navigator.vibrate?.(8);
       openBlankSlot(dateText, start, end, allDay);
@@ -120,27 +122,40 @@ export function WeekCalendar(props: WeekCalendarProps) {
     if (Math.max(deltaX, deltaY) > 12) clearQuickAddTimer();
   }
 
-  function moveSelectedDay(direction: number) {
-    const next = props.selectedDay + direction;
-    if (next >= 0 && next <= 6) {
-      props.onSelectedDayChange(next);
-      return;
-    }
-    if (next > 6) {
-      props.onMoveMobileWeek?.(1, 0);
-      return;
-    }
-    props.onMoveMobileWeek?.(-1, 6);
+  function handleTouchStart(event: TouchEvent<HTMLElement>) {
+    suppressSwipeClick.current = false;
+    if (!isMobile || event.touches.length !== 1) { cancelTouch(); return; }
+    const touch = event.touches[0];
+    touchStart.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleTouchMove(event: TouchEvent<HTMLElement>) {
+    if (!touchStart.current) return;
+    if (event.touches.length !== 1) { cancelTouch(); return; }
+    const touch = event.touches[0];
+    const deltaX = Math.abs(touch.clientX - touchStart.current.x);
+    const deltaY = Math.abs(touch.clientY - touchStart.current.y);
+    if (Math.max(deltaX, deltaY) > 12) clearQuickAddTimer();
+    // A scroll remains a scroll even if the finger later moves sideways.
+    if (deltaY > 12 && deltaY > deltaX) touchStart.current = null;
+  }
+
+  function cancelTouch() {
+    touchStart.current = null;
+    clearQuickAddTimer();
   }
 
   function handleTouchEnd(event: TouchEvent<HTMLElement>) {
     if (!isMobile || !touchStart.current) return;
-    const touch = event.changedTouches[0];
-    const deltaX = touchStart.current.x - touch.clientX;
-    const deltaY = touchStart.current.y - touch.clientY;
-    touchStart.current = null;
+    const start = touchStart.current;
+    const touch = Array.from(event.changedTouches).find(item => item.identifier === start.id);
+    cancelTouch();
+    if (!touch || event.touches.length) return;
+    const deltaX = start.x - touch.clientX;
+    const deltaY = start.y - touch.clientY;
     if (Math.abs(deltaX) < 56 || Math.abs(deltaX) < Math.abs(deltaY) * 1.4) return;
-    moveSelectedDay(deltaX > 0 ? 1 : -1);
+    suppressSwipeClick.current = true;
+    props.onMoveMobileWeek?.(deltaX > 0 ? 1 : -1, props.selectedDay);
   }
 
   const interactions = {
@@ -150,28 +165,25 @@ export function WeekCalendar(props: WeekCalendarProps) {
     onBlankPointerEnd: clearQuickAddTimer,
     onToggleClassCancellation: toggleClassCancellation
   };
-  if (isMobile) return <MobileWeekCalendar {...props} {...interactions} />;
-  return (
-    <DesktopWeekCalendar
+  if (isMobile) return <MobileWeekCalendar
       {...props}
       {...interactions}
-      onTouchStart={(event) => {
-        const touch = event.touches[0];
-        touchStart.current = { x: touch.clientX, y: touch.clientY };
+      swipeHandlers={{
+        onTouchStart: handleTouchStart,
+        onTouchMove: handleTouchMove,
+        onTouchEnd: handleTouchEnd,
+        onTouchCancel: cancelTouch,
+        onClickCapture: event => {
+          if (!suppressSwipeClick.current) return;
+          suppressSwipeClick.current = false;
+          event.preventDefault(); event.stopPropagation();
+        }
       }}
-      onTouchEnd={handleTouchEnd}
-      onTouchCancel={() => { touchStart.current = null; }}
-    />
-  );
+    />;
+  return <DesktopWeekCalendar {...props} {...interactions} />;
 }
 
-interface DesktopWeekCalendarProps extends MobileWeekCalendarProps {
-  onTouchStart: (event: TouchEvent<HTMLElement>) => void;
-  onTouchEnd: (event: TouchEvent<HTMLElement>) => void;
-  onTouchCancel: () => void;
-}
-
-function DesktopWeekCalendar(props: DesktopWeekCalendarProps) {
+function DesktopWeekCalendar(props: MobileWeekCalendarProps) {
   const { courseMap, categoryMap, displayRows, overlapLayouts, rowLayout } = buildDesktopWeekLayout(props);
   const {
     onBlankClick: handleBlankCellClick,
@@ -221,12 +233,7 @@ function DesktopWeekCalendar(props: DesktopWeekCalendarProps) {
   }
 
   return (
-    <section
-      className="calendar-shell"
-      onTouchStart={props.onTouchStart}
-      onTouchEnd={props.onTouchEnd}
-      onTouchCancel={props.onTouchCancel}
-    >
+    <section className="calendar-shell">
       <div className="mobile-day-switcher">
         {props.dates.map((date, index) => (
           <button
@@ -417,6 +424,7 @@ function DesktopWeekCalendar(props: DesktopWeekCalendarProps) {
 }
 
 interface MobileWeekCalendarProps extends WeekCalendarProps {
+  swipeHandlers?: Pick<HTMLAttributes<HTMLDivElement>, "onTouchStart" | "onTouchMove" | "onTouchEnd" | "onTouchCancel" | "onClickCapture">;
   onBlankClick: (date: string, start: string, end: string, allDay?: boolean) => void;
   onBlankPointerDown: (event: PointerEvent<HTMLButtonElement>, date: string, start: string, end: string, allDay?: boolean) => void;
   onBlankPointerMove: (event: PointerEvent<HTMLButtonElement>) => void;
@@ -534,7 +542,7 @@ function MobileWeekCalendar(props: MobileWeekCalendarProps) {
 
   return (
     <section className="calendar-shell mobile-week-calendar" aria-label="一周日程">
-      <div className="mobile-week-scroll">
+      <div className="mobile-week-scroll" {...props.swipeHandlers}>
         <div className="mobile-week-dates">
           {props.dates.map((date, dayIndex) => (
             <button

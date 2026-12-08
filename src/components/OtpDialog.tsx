@@ -2,12 +2,13 @@ import { Copy, Download, ImagePlus, KeyRound, Pencil, Plus, RefreshCw, Trash2, U
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { exportText } from "../lib/fileExport";
 import { getCurrentUserId } from "../lib/identity";
-import { detectOtpEntry, OtpVault, type OtpAccount, type OtpEntryParameters } from "../lib/otpVault";
+import { detectOtpEntry, OtpVault, type OtpAccount, type OtpEntryDraft } from "../lib/otpVault";
 import { showToast } from "../lib/toast";
 import { generateTotp, parseOtpUri, type OtpParameters } from "../lib/totp";
 import { Modal } from "./Modal";
 
 interface OtpDialogProps { ownerId: string; onClose: () => void; onSignIn: () => void }
+interface OtpAccountGroup { issuer: string; account: string; entries: OtpAccount[] }
 const reason = (error: unknown) => error instanceof Error ? error.message : "操作失败，请重试。";
 
 export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
@@ -16,7 +17,6 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
   const syncOperation = useRef<symbol | null>(null);
   const backupInput = useRef<HTMLInputElement>(null);
   const qrInput = useRef<HTMLInputElement>(null);
-  const qrRevision = useRef(0);
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
   const [exists, setExists] = useState(false);
@@ -30,7 +30,7 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
   const [syncError, setSyncError] = useState("");
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState<OtpAccount | null | undefined>();
+  const [draft, setDraft] = useState<OtpAccountGroup | null | undefined>();
   const [backup, setBackup] = useState("");
   const [backupPassword, setBackupPassword] = useState("");
   const [now, setNow] = useState(Date.now());
@@ -117,7 +117,6 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
     setBusy(true); setError("");
     readOtpQrImage(qrFile).then(parameters => {
       if (!active || current !== epoch.current) return;
-      qrRevision.current += 1;
       setQrParameters(parameters); setDraft(previous => previous ?? null);
     }).catch(error => { if (active && current === epoch.current) setError(reason(error)); })
       .finally(() => { if (active && current === epoch.current) { setQrFile(null); setBusy(false); } });
@@ -148,10 +147,16 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
       await vault.startOver();
     }, true);
   }
-  async function saveAccount(parameters: OtpEntryParameters) {
+  async function saveAccount(entries: OtpEntryDraft[]) {
     const current = epoch.current;
     setError("");
-    await vault.save(parameters, draft?.id);
+    const retained = new Set(entries.map(entry => entry.id));
+    const original = new Map(draft?.entries.map(entry => [entry.id, entry]));
+    const changed = entries.filter(entry => {
+      const before = entry.id ? original.get(entry.id) : undefined;
+      return !before || JSON.stringify({ ...before, ...entry }) !== JSON.stringify(before);
+    });
+    await vault.saveEntries(changed, draft?.entries.filter(entry => !retained.has(entry.id)).map(entry => entry.id));
     if (current === epoch.current) { refresh(); setDraft(undefined); setQrParameters(null); void sync(); }
   }
   async function copy(account: OtpAccount, kind: "code" | "secret" = "code") {
@@ -165,12 +170,13 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
       if (!vault.unlocked || current !== epoch.current || getCurrentUserId() !== ownerId) return;
       if (!navigator.clipboard?.writeText) throw new Error("当前环境无法自动复制，请手动选择并复制内容。");
       await navigator.clipboard.writeText(value);
-      if (current === epoch.current) showToast(kind === "secret" ? "密钥已复制。" : "验证码已复制。", "success");
+      if (current === epoch.current) showToast(kind === "secret" ? "已复制。" : "验证码已复制。", "success");
     } catch (error) { if (current === epoch.current) setError(reason(error)); }
   }
-  function remove(account: OtpAccount) {
-    if (!window.confirm(account.kind === "secret" ? `删除“${account.issuer || account.account}”的密钥？同步后其他设备也会删除。` : `删除“${account.issuer || account.account}”的验证账号？同步后其他设备也会删除，请确认还保留其他验证方式。`)) return;
-    void perform(() => vault.remove(account.id), true);
+  function remove(account: OtpAccountGroup) {
+    const warning = account.entries.some(entry => entry.kind !== "secret") ? "请确认还保留其他验证方式。" : "";
+    if (!window.confirm(`删除“${account.issuer || account.account}”及其全部密码和密钥？同步后其他设备也会删除。${warning}`)) return;
+    void perform(() => vault.remove(account.entries.map(entry => entry.id)), true);
   }
   async function exportBackup() {
     try {
@@ -204,7 +210,17 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
     void perform(() => vault.useCloudCopy());
   }
 
-  const visible = accounts.filter(account => `${account.issuer} ${account.account}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const groups = useMemo(() => {
+    const grouped = new Map<string, OtpAccountGroup>();
+    for (const entry of accounts) {
+      const key = JSON.stringify([entry.issuer, entry.account]);
+      const group = grouped.get(key);
+      if (group) group.entries.push(entry);
+      else grouped.set(key, { issuer: entry.issuer, account: entry.account, entries: [entry] });
+    }
+    return [...grouped.values()];
+  }, [accounts]);
+  const visible = groups.filter(account => `${account.issuer} ${account.account}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <Modal title="身份验证器" onClose={onClose} wide className="otp-dialog">
     <input ref={qrInput} type="file" hidden accept="image/png,image/jpeg,image/webp" aria-label="选择单个验证账号二维码" onChange={event => {
       const file = event.target.files?.[0]; event.target.value = "";
@@ -223,31 +239,36 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
           <p className="otp-hint">忘记密码时，旧密钥无法读取；重新开始后需到对应网站重新绑定 2FA。</p>
         </form> : <>
           <div className="otp-toolbar">
-            <input type="search" aria-label="搜索密钥" placeholder="搜索服务或账号" value={query} onChange={event => setQuery(event.target.value)} />
-            <button className="button primary compact" disabled={busy || draft !== undefined} onClick={() => setDraft(null)}><Plus size={16} />添加密钥</button>
+            <input type="search" aria-label="搜索账号" placeholder="搜索服务或账号" value={query} onChange={event => setQuery(event.target.value)} />
+            <button className="button primary compact" disabled={busy || draft !== undefined} onClick={() => setDraft(null)}><Plus size={16} />添加账号</button>
             <span className="otp-sync" role="status">{syncing ? "正在同步…" : pending ? "待同步" : "已同步"}</span>
             <button className="icon-button" disabled={busy || syncing} onClick={() => void sync()} aria-label="同步密钥" title="同步密钥"><RefreshCw size={18} className={syncing ? "spinning" : ""} /></button>
           </div>
-          {draft !== undefined && <OtpAccountForm key={`${draft?.id ?? "new"}:${qrRevision.current}`} account={draft} initial={qrParameters} disabled={busy} onSave={saveAccount} onChooseQr={() => qrInput.current?.click()} onCancel={() => { setDraft(undefined); setQrParameters(null); setQrFile(null); setBusy(false); }} />}
-          {visible.length ? <ul className="otp-list" aria-label="密钥">{visible.map(account => {
-            const remaining = account.kind !== "secret" ? account.period - Math.floor(now / 1000) % account.period : null;
-            const code = codes[account.id];
+          {draft !== undefined && <OtpAccountForm key={draft?.entries[0].id ?? "new"} account={draft} initial={qrParameters} disabled={busy} onSave={saveAccount} onChooseQr={() => qrInput.current?.click()} onCancel={() => { setDraft(undefined); setQrParameters(null); setQrFile(null); setBusy(false); }} />}
+          {visible.length ? <ul className="otp-list" aria-label="账号">{visible.map(account => {
             const label = [account.issuer, account.account].filter(Boolean).join(" · ");
-            return <li key={account.id} className={account.kind === "secret" ? "otp-stored-secret" : undefined}>
-              <div className="otp-account-name"><strong title={account.issuer || account.account}>{account.issuer || account.account}</strong>{account.issuer && account.account && <span title={account.account}>{account.account}</span>}</div>
-              {account.kind !== "secret" && <div className="otp-code-group">
-                <button type="button" className="otp-code" disabled={!code} onClick={() => void copy(account)} aria-label={`复制 ${label} 验证码`}>
-                  <output aria-live="off" aria-label={`${label} 验证码`}>{code ? `${code.slice(0, code.length / 2)} ${code.slice(code.length / 2)}` : "••• •••"}</output><Copy size={16} />
-                </button>
-                <span className="otp-lifetime" aria-label={`${label} 剩余有效期`}>{remaining} 秒</span>
-              </div>}
-              <div className="otp-account-actions"><button className="icon-button" disabled={busy || draft !== undefined} onClick={() => setDraft(account)} aria-label={`编辑 ${label}`}><Pencil size={16} /></button><button className="icon-button danger" disabled={busy || draft !== undefined} onClick={() => remove(account)} aria-label={`删除 ${label}`}><Trash2 size={16} /></button></div>
-              <div className="otp-secret">
-                <div className="otp-secret-value"><code aria-label={`${label} 原始密钥`}>{account.secret}</code></div>
-                <button type="button" className="button secondary compact" onClick={() => void copy(account, "secret")} aria-label={`复制 ${label} 原始密钥`}><Copy size={16} />复制密钥</button>
+            return <li key={account.entries[0].id}>
+              <div className="otp-account-header">
+                <div className="otp-account-name"><strong title={account.issuer || account.account}>{account.issuer || account.account}</strong>{account.issuer && account.account && <span title={account.account}>{account.account}</span>}</div>
+                <div className="otp-account-actions"><button className="icon-button" disabled={busy || draft !== undefined} onClick={() => { setQrParameters(null); setDraft(account); }} aria-label={`编辑 ${label}`} title="编辑账号"><Pencil size={16} /></button><button className="icon-button danger" disabled={busy || draft !== undefined} onClick={() => remove(account)} aria-label={`删除 ${label}`} title="删除账号"><Trash2 size={16} /></button></div>
               </div>
+              {account.entries.map((entry, index) => {
+                const entryLabel = account.entries.length > 1 ? `${label} · ${index + 1}` : label;
+                const code = codes[entry.id];
+                const remaining = entry.kind !== "secret" ? entry.period - Math.floor(now / 1000) % entry.period : null;
+                return <div className="otp-secret" key={entry.id} role="group" aria-label={`${entryLabel} 密码或密钥`}>
+                  <div className="otp-secret-value"><code aria-label={`${entryLabel} 原始密钥`}>{entry.secret}</code></div>
+                  <button type="button" className="icon-button" onClick={() => void copy(entry, "secret")} aria-label={`复制 ${entryLabel} 原始密钥`} title="复制密码或密钥"><Copy size={16} /></button>
+                  {entry.kind !== "secret" && <div className="otp-code-group">
+                    <button type="button" className="otp-code" disabled={!code} onClick={() => void copy(entry)} aria-label={`复制 ${entryLabel} 验证码`} title="复制验证码">
+                      <output aria-live="off" aria-label={`${entryLabel} 验证码`}>{code ? `${code.slice(0, code.length / 2)} ${code.slice(code.length / 2)}` : "••• •••"}</output>
+                    </button>
+                    <span className="otp-lifetime" aria-label={`${entryLabel} 剩余有效期`}>{remaining} 秒</span>
+                  </div>}
+                </div>;
+              })}
             </li>;
-          })}</ul> : <p className="otp-empty">{query ? "没有匹配的密钥。" : "还没有保存的密钥。"}</p>}
+          })}</ul> : <p className="otp-empty">{query ? "没有匹配的账号。" : "还没有保存的账号。"}</p>}
           {accounts.some(account => account.kind !== "secret") && <p className="otp-hint">验证码无效时，请检查设备的日期和时间是否自动同步。</p>}
         </>}
         {(error || syncError) && <p className="auth-message error" role="alert">{error || syncError}</p>}
@@ -262,31 +283,66 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
   </Modal>;
 }
 
-function OtpAccountForm({ account, initial, disabled, onSave, onCancel, onChooseQr }: { account: OtpAccount | null; initial: OtpParameters | null; disabled: boolean; onSave: (value: OtpEntryParameters) => Promise<void>; onCancel: () => void; onChooseQr: () => void }) {
-  const [issuer, setIssuer] = useState(initial?.issuer ?? account?.issuer ?? "");
-  const [name, setName] = useState(initial?.account ?? account?.account ?? "");
-  const [secret, setSecret] = useState(initial?.secret ?? "");
-  const totp = account?.kind !== "secret" ? account : null;
-  const [algorithm, setAlgorithm] = useState<OtpParameters["algorithm"]>(initial?.algorithm ?? totp?.algorithm ?? "SHA1");
-  const [digits, setDigits] = useState<6 | 8>(initial?.digits ?? totp?.digits ?? 6);
-  const [period, setPeriod] = useState(initial?.period ?? totp?.period ?? 30);
+function newSecretDraft(entry?: OtpParameters | OtpAccount) {
+  const totp = entry && "algorithm" in entry ? entry : null;
+  const original = entry && "id" in entry ? entry : undefined;
+  return { key: original?.id ?? crypto.randomUUID(), id: original?.id, original, secret: entry?.secret ?? "", algorithm: totp?.algorithm ?? "SHA1", digits: totp?.digits ?? 6, period: totp?.period ?? 30 };
+}
+
+function OtpAccountForm({ account, initial, disabled, onSave, onCancel, onChooseQr }: { account: OtpAccountGroup | null; initial: OtpParameters | null; disabled: boolean; onSave: (value: OtpEntryDraft[]) => Promise<void>; onCancel: () => void; onChooseQr: () => void }) {
+  const [issuer, setIssuer] = useState(account?.issuer ?? "");
+  const [name, setName] = useState(account?.account ?? "");
+  const [entries, setEntries] = useState(() => account?.entries.map(newSecretDraft) ?? [newSecretDraft()]);
+  const appliedQr = useRef<OtpParameters | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (!initial || appliedQr.current === initial) return;
+    appliedQr.current = initial;
+    setIssuer(previous => previous || initial.issuer); setName(previous => previous || initial.account);
+    setEntries(previous => {
+      const empty = previous.findIndex(entry => !entry.secret && !entry.id);
+      const added = newSecretDraft(initial);
+      return empty < 0 ? [...previous, added] : previous.map((entry, index) => index === empty ? { ...added, key: entry.key } : entry);
+    });
+  }, [initial]);
+  function updateEntry(key: string, changes: Partial<ReturnType<typeof newSecretDraft>>) {
+    setEntries(previous => previous.map(entry => entry.key === key ? { ...entry, ...changes } : entry));
+  }
+  function readEntryLink(key: string, secret: string) {
+    if (!/^otpauth:/i.test(secret.trim())) return;
+    try {
+      const parameters = parseOtpUri(secret);
+      setIssuer(previous => previous || parameters.issuer); setName(previous => previous || parameters.account);
+      updateEntry(key, { secret: parameters.secret, algorithm: parameters.algorithm, digits: parameters.digits, period: parameters.period });
+    } catch { /* Keep invalid links intact so submit can display the parsing error. */ }
+  }
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     try {
-      const parameters = detectOtpEntry({ issuer, account: name, secret: secret || account?.secret || "", algorithm, digits, period });
+      const link = entries.find(entry => /^otpauth(?:-migration)?:/i.test(entry.secret.trim()));
+      const uri = link ? parseOtpUri(link.secret) : null;
+      const service = issuer.trim() || uri?.issuer || "", login = name.trim() || uri?.account || "";
+      const parameters: OtpEntryDraft[] = entries.map(entry => ({
+        ...(entry.original?.kind === "secret" && entry.secret === entry.original.secret
+          ? { kind: "secret" as const, issuer: service, account: login, secret: entry.secret }
+          : detectOtpEntry({ issuer: service, account: login, secret: entry.secret, algorithm: entry.algorithm, digits: entry.digits, period: entry.period })),
+        id: entry.id
+      }));
       await onSave(parameters);
     } catch (error) { setError(reason(error)); }
     finally { setBusy(false); }
   }
   return <form className="form-stack otp-account-form" onSubmit={submit}>
-    <div className="section-heading"><h3>{account ? "编辑密钥" : "添加密钥"}</h3><button className="button secondary compact" type="button" disabled={busy || disabled} onClick={onChooseQr}><ImagePlus size={16} />导入二维码</button></div>
+    <div className="section-heading"><h3>{account ? "编辑账号" : "添加账号"}</h3><button className="button secondary compact" type="button" disabled={busy || disabled} onClick={onChooseQr}><ImagePlus size={16} />导入二维码</button></div>
     <div className="form-grid"><label>服务名称<input maxLength={80} value={issuer} onChange={event => setIssuer(event.target.value)} placeholder="例如 GitHub" /></label><label>账号<input maxLength={160} value={name} onChange={event => setName(event.target.value)} placeholder="邮箱或账号名称" /></label></div>
-    <label>密钥或令牌<input type="password" autoComplete="off" spellCheck={false} maxLength={16384} required={!account} placeholder={account ? "留空保留原密钥" : "粘贴密钥、令牌或 otpauth 链接"} value={secret} onChange={event => setSecret(event.target.value)} /></label>
-    <details><summary>验证码参数</summary><div className="otp-parameters"><label>算法<select value={algorithm} onChange={event => setAlgorithm(event.target.value as OtpParameters["algorithm"])}><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></label><label>位数<select value={digits} onChange={event => setDigits(Number(event.target.value) as 6 | 8)}><option value={6}>6 位</option><option value={8}>8 位</option></select></label><label>周期（秒）<input type="number" min={1} max={3600} required value={period} onChange={event => setPeriod(Number(event.target.value))} /></label></div></details>
+    {entries.map((entry, index) => <div key={entry.key} className="otp-entry-editor">
+      <div className="otp-entry-input"><label>密码、密钥或 API Key<input type="password" autoComplete="off" spellCheck={false} maxLength={16384} required placeholder="密码、密钥、API Key 或 otpauth 链接" value={entry.secret} onChange={event => updateEntry(entry.key, { secret: event.target.value })} onBlur={event => readEntryLink(entry.key, event.target.value)} /></label><button className="icon-button danger" type="button" disabled={busy || disabled || entries.length === 1} aria-label={`删除第 ${index + 1} 条密码或密钥`} title="删除此条" onClick={() => setEntries(previous => previous.filter(item => item.key !== entry.key))}><Trash2 size={16} /></button></div>
+      <details><summary>验证码参数</summary><div className="otp-parameters"><label>算法<select value={entry.algorithm} onChange={event => updateEntry(entry.key, { algorithm: event.target.value as OtpParameters["algorithm"] })}><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></label><label>位数<select value={entry.digits} onChange={event => updateEntry(entry.key, { digits: Number(event.target.value) as 6 | 8 })}><option value={6}>6 位</option><option value={8}>8 位</option></select></label><label>周期（秒）<input type="number" min={1} max={3600} required value={entry.period} onChange={event => updateEntry(entry.key, { period: Number(event.target.value) })} /></label></div></details>
+    </div>)}
+    <button className="button secondary compact otp-add-entry" type="button" disabled={busy || disabled} onClick={() => setEntries(previous => [...previous, newSecretDraft()])}><Plus size={16} />添加密码或密钥</button>
     {error && <p className="auth-message error" role="alert">{error}</p>}
-    <div className="form-actions"><button className="button secondary" type="button" onClick={onCancel}>取消</button><button className="button primary" disabled={busy || disabled}><KeyRound size={16} />{busy ? "正在保存…" : "保存密钥"}</button></div>
+    <div className="form-actions"><button className="button secondary" type="button" disabled={busy} onClick={onCancel}>取消</button><button className="button primary" disabled={busy || disabled}><KeyRound size={16} />{busy ? "正在保存…" : "保存账号"}</button></div>
   </form>;
 }
 

@@ -82,6 +82,55 @@ describe("周视图移动端新增事项", () => {
     expect(onAddEvent).toHaveBeenCalledWith("2026-07-07", "12:00", "13:30");
   });
 
+  it.each([[280, 70, 1], [70, 280, -1]])("手机从 %s 滑到 %s 切换整周并保留选中星期", (startX, endX, direction) => {
+    const onMoveMobileWeek = vi.fn(), onSelectedDayChange = vi.fn(), onAddEvent = vi.fn();
+    renderWeekCalendar(onAddEvent, [], semester, [], [], vi.fn(), { selectedDay: 3, onMoveMobileWeek, onSelectedDayChange });
+    const cell = screen.getByLabelText("7月7日 08:30–09:15新增事项");
+    fireEvent.pointerDown(cell, { pointerType: "touch", clientX: startX, clientY: 200 });
+    fireEvent.touchStart(cell, { touches: [{ identifier: 7, clientX: startX, clientY: 200 }] });
+    fireEvent.touchMove(cell, { touches: [{ identifier: 7, clientX: endX, clientY: 205 }] });
+    act(() => { vi.advanceTimersByTime(530); });
+    expect(onAddEvent).not.toHaveBeenCalled();
+    fireEvent.touchEnd(cell, { touches: [], changedTouches: [{ identifier: 7, clientX: endX, clientY: 205 }] });
+    fireEvent.click(cell);
+    expect(onMoveMobileWeek).toHaveBeenCalledExactlyOnceWith(direction, 3);
+    expect(onSelectedDayChange).not.toHaveBeenCalled();
+    expect(onAddEvent).not.toHaveBeenCalled();
+    // A subsequent deliberate tap still opens the slot.
+    fireEvent.touchStart(cell, { touches: [{ identifier: 8, clientX: 100, clientY: 200 }] });
+    fireEvent.touchEnd(cell, { touches: [], changedTouches: [{ identifier: 8, clientX: 100, clientY: 200 }] });
+    fireEvent.click(cell);
+    expect(onAddEvent).toHaveBeenCalledOnce();
+  });
+
+  it.each(["短滑", "斜滑", "滚动后横移", "取消", "多指"])("手机%s不会误切周", kind => {
+    const onMoveMobileWeek = vi.fn();
+    renderWeekCalendar(vi.fn(), [], semester, [], [], vi.fn(), { onMoveMobileWeek });
+    const header = screen.getByRole("button", { name: "7月6日 星期一" });
+    fireEvent.touchStart(header, { touches: [{ identifier: 1, clientX: 280, clientY: 200 }] });
+    if (kind === "滚动后横移") fireEvent.touchMove(header, { touches: [{ identifier: 1, clientX: 270, clientY: 250 }] });
+    if (kind === "取消") fireEvent.touchCancel(header);
+    if (kind === "多指") fireEvent.touchStart(header, { touches: [{ identifier: 1 }, { identifier: 2 }] });
+    fireEvent.touchEnd(header, { touches: [], changedTouches: [{ identifier: 1, clientX: kind === "短滑" ? 250 : 70, clientY: kind === "斜滑" ? 380 : 205 }] });
+    expect(onMoveMobileWeek).not.toHaveBeenCalled();
+  });
+
+  it("手机日程详情弹窗中的滑动和电脑触屏操作不会切换周", () => {
+    const onMoveMobileWeek = vi.fn();
+    renderWeekCalendar(vi.fn(), [eventRecord("swipe-event", "事项详情")], semester, [], [], vi.fn(), { onMoveMobileWeek });
+    fireEvent.click(screen.getByRole("button", { name: "查看事项：事项详情" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.touchStart(dialog, { touches: [{ identifier: 1, clientX: 280, clientY: 200 }] });
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [{ identifier: 1, clientX: 70, clientY: 200 }] });
+    expect(onMoveMobileWeek).not.toHaveBeenCalled();
+    cleanup(); mockMatchMedia(false);
+    const { container } = renderWeekCalendar(vi.fn(), [], semester, [], [], vi.fn(), { onMoveMobileWeek });
+    const calendar = container.querySelector(".calendar-shell")!;
+    fireEvent.touchStart(calendar, { touches: [{ identifier: 1, clientX: 280, clientY: 200 }] });
+    fireEvent.touchEnd(calendar, { touches: [], changedTouches: [{ identifier: 1, clientX: 70, clientY: 200 }] });
+    expect(onMoveMobileWeek).not.toHaveBeenCalled();
+  });
+
   it("长按过程中取消触控不会新增事项", () => {
     const onAddEvent = vi.fn();
     renderWeekCalendar(onAddEvent);

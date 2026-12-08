@@ -68,6 +68,44 @@ describe("密钥自动识别与免密码同步", () => {
     const reopened = await anotherDevice(transport, device);
     expect(reopened.accounts).toEqual(second.accounts);
   });
+  it("同一账号多条密码、API 和 2FA 一次保存，跨设备与备份保留各自参数", async () => {
+    const { vault, transport } = await createFixture();
+    const password = { ...token, issuer: entry.issuer, account: entry.account, secret: "  Password!123  ", id: "password" };
+    const api = { ...password, secret: token.secret, id: "api" };
+    const secondOtp = { ...entry, id: "second-otp", algorithm: "SHA256" as const, digits: 8 as const, period: 60 };
+    await vault.saveEntries([password, api, secondOtp]);
+    await vault.sync();
+    const second = await anotherDevice(transport);
+    expect(second.accounts).toEqual(vault.accounts);
+    expect(second.accounts).toHaveLength(4);
+    expect(second.accounts.find(item => item.id === "password")?.secret).toBe(password.secret);
+    expect(second.accounts.find(item => item.id === "second-otp")).toMatchObject(secondOtp);
+    const backup = vault.exportBackup();
+    const restored = await anotherDevice(cloud().transport);
+    expect(await restored.importBackup(backup)).toBe(4);
+    expect(await restored.importBackup(backup)).toBe(0);
+    expect(restored.accounts.map(item => item.secret)).toEqual(vault.accounts.map(item => item.secret));
+    await vault.saveEntries([{ ...password, secret: "Changed!456" }], ["api"]);
+    await vault.sync(); await second.sync();
+    expect(second.accounts).toHaveLength(3);
+    expect(second.accounts.find(item => item.id === "password")?.secret).toBe("Changed!456");
+    expect(second.accounts.find(item => item.id === "second-otp")).toMatchObject(secondOtp);
+    await second.remove(second.accounts.map(item => item.id));
+    await second.sync(); await vault.sync();
+    expect(vault.accounts).toEqual([]);
+  });
+  it("多条保存中任一记录无效或存储失败，原账号及删除项都不改变", async () => {
+    const { vault, device } = await createFixture();
+    const before = vault.exportBackup();
+    await expect(vault.saveEntries([token, { ...token, secret: "" }], ["first"])).rejects.toThrow();
+    expect(vault.exportBackup()).toBe(before);
+    const save = device.setItem;
+    device.setItem = () => { throw new DOMException("quota", "QuotaExceededError"); };
+    await expect(vault.saveEntries([token, { ...token, secret: "Password!123" }], ["first"])).rejects.toThrow("尚未保存");
+    device.setItem = save;
+    expect(vault.exportBackup()).toBe(before);
+    expect(vault.accounts).toHaveLength(1);
+  });
   it("错误密码不更改旧数据，输入原密码迁移一次后免密码打开并同步", async () => {
     const { vault, state, device, transport } = await legacyFixture();
     expect(vault.unlocked).toBe(false);

@@ -7,6 +7,7 @@ const FORMAT = "semester-schedule-otp-backup";
 const MAX_ITEMS = 1000;
 export interface StoredSecretParameters { kind: "secret"; issuer: string; account: string; secret: string }
 export type OtpEntryParameters = (OtpParameters & { kind?: "totp" }) | StoredSecretParameters;
+export type OtpEntryDraft = OtpEntryParameters & { id?: string };
 export type OtpAccount = OtpEntryParameters & { id: string; updatedAt: string; deleted?: never };
 interface OtpTombstone { id: string; updatedAt: string; deleted: true }
 type OtpItem = OtpAccount | OtpTombstone;
@@ -286,11 +287,22 @@ export class OtpVault {
     });
   }
   async save(parameters: OtpEntryParameters, id: string = crypto.randomUUID()): Promise<void> {
-    const account: OtpAccount = { id, updatedAt: new Date().toISOString(), ...validateEntry(parameters) };
-    await this.change(document => ({ ...document, items: [...document.items.filter(item => item.id !== id), account] }));
+    await this.saveEntries([{ ...parameters, id }]);
   }
-  async remove(id: string): Promise<void> {
-    await this.change(document => ({ ...document, items: [...document.items.filter(item => item.id !== id), { id, updatedAt: new Date().toISOString(), deleted: true }] }));
+  /** Keep each key's sync identity while saving an account's edits atomically. */
+  async saveEntries(entries: OtpEntryDraft[], removedIds: string[] = []): Promise<void> {
+    const updatedAt = new Date().toISOString();
+    const accounts: OtpAccount[] = entries.map(entry => ({ id: entry.id ?? crypto.randomUUID(), updatedAt, ...validateEntry(entry) }));
+    const kept = new Set(accounts.map(entry => entry.id));
+    const removed = new Set(removedIds.filter(id => !kept.has(id)));
+    await this.change(document => ({ ...document, items: [
+      ...document.items.filter(item => !kept.has(item.id) && !removed.has(item.id)),
+      ...accounts,
+      ...Array.from(removed, id => ({ id, updatedAt, deleted: true as const }))
+    ] }));
+  }
+  async remove(id: string | string[]): Promise<void> {
+    await this.saveEntries([], typeof id === "string" ? [id] : id);
   }
   async sync(): Promise<{ conflicts: number }> {
     this.assertCurrent();

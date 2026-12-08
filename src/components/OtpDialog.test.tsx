@@ -7,7 +7,9 @@ import { OtpVault, otpCloudTransport, type OtpVaultRecord } from "../lib/otpVaul
 import { generateTotp } from "../lib/totp";
 import { legacyOtpEntry as parameters, legacyOtpPassword as password, legacyOtpRecord } from "../test/otpLegacyFixture";
 import { OtpDialog } from "./OtpDialog";
+import jsQR from "jsqr";
 
+vi.mock("jsqr", () => ({ default: vi.fn() }));
 vi.mock("../lib/fileExport", () => ({ exportText: vi.fn(async () => ({ saved: true })) }));
 vi.mock("../lib/toast", () => ({ showToast: vi.fn() }));
 const rows = new Map<string, OtpVaultRecord>();
@@ -46,11 +48,11 @@ async function codeButton() {
   return copy;
 }
 async function addKey(issuer: string, value: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "添加密钥" }));
+  fireEvent.click(await screen.findByRole("button", { name: "添加账号" }));
   fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: issuer } });
-  fireEvent.change(screen.getByLabelText("密钥或令牌"), { target: { value } });
-  fireEvent.click(screen.getByRole("button", { name: "保存密钥" }));
-  await waitFor(() => expect(screen.queryByLabelText("密钥或令牌")).not.toBeInTheDocument());
+  fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+  await waitFor(() => expect(screen.queryByLabelText("密码、密钥或 API Key")).not.toBeInTheDocument());
 }
 async function selectBackup(content: string) {
   const file = new File([content], "backup.json", { type: "application/json" });
@@ -69,9 +71,9 @@ describe("身份验证器界面", () => {
     expect(otpCloudTransport.read).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("原解锁密码")).not.toBeInTheDocument();
   });
-  it("首次打开直接添加密钥，沿用同一个输入框自动识别普通令牌，不显示验证码或类型选择", async () => {
+  it("首次打开直接添加账号，沿用同一个输入框自动识别普通令牌，不显示验证码或类型选择", async () => {
     open();
-    expect(await screen.findByRole("button", { name: "添加密钥" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "添加账号" })).toBeInTheDocument();
     expect(screen.queryByLabelText(/密码/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /锁定/ })).not.toBeInTheDocument();
     await addKey("API", token);
@@ -101,22 +103,189 @@ describe("身份验证器界面", () => {
     expect(screen.getByLabelText("API 原始密钥")).toHaveTextContent(token);
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
   });
+  it("一个账号保存多条密码、API 和 2FA，每条一行且验证码属于对应密钥", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T12:00:10+08:00"));
+    const view = open();
+    fireEvent.click(await screen.findByRole("button", { name: "添加账号" }));
+    fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: parameters.issuer } });
+    fireEvent.change(screen.getByLabelText("账号"), { target: { value: parameters.account } });
+    fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: "  Password!123  " } });
+    for (const value of [token, parameters.secret]) {
+      fireEvent.click(screen.getByRole("button", { name: "添加密码或密钥" }));
+      fireEvent.change(screen.getAllByLabelText("密码、密钥或 API Key").at(-1)!, { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    const seed = await screen.findByLabelText("GitHub · otp-test@example.invalid · 3 原始密钥");
+    const account = seed.closest("li")!;
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    const entries = within(account).getAllByRole("group");
+    expect(entries).toHaveLength(3);
+    expect(within(entries[0]).queryByLabelText(/验证码/)).not.toBeInTheDocument();
+    expect(within(entries[1]).queryByLabelText(/验证码/)).not.toBeInTheDocument();
+    const code = within(entries[2]).getByRole("button", { name: /验证码/ });
+    await waitFor(() => expect(code).toBeEnabled());
+    const expectedCode = await generateTotp(parameters);
+    expect(code.textContent?.replace(/\s/g, "")).toBe(expectedCode);
+    fireEvent.click(within(entries[0]).getByRole("button", { name: /原始密钥/ }));
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith("  Password!123  "));
+    fireEvent.click(within(entries[1]).getByRole("button", { name: /原始密钥/ }));
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith(token));
+    fireEvent.click(code);
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expectedCode));
+    await waitFor(() => expect(rows.get("alice")?.payload.version).toBe(2));
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 GitHub · otp-test@example.invalid" }));
+    fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "删除第 2 条密码或密钥" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await screen.findByLabelText("Renamed · otp-test@example.invalid · 2 原始密钥");
+    await screen.findByText("已同步");
+    view.unmount(); open();
+    const restored = await screen.findByLabelText("Renamed · otp-test@example.invalid · 1 原始密钥");
+    expect(restored).toHaveTextContent("Password!123");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(within(restored.closest("li")!).getAllByRole("group")).toHaveLength(2);
+    expect(screen.queryByText(token)).not.toBeInTheDocument();
+  });
+  it("原有同账号记录自动合并，编辑一条时保留其他设备刚同步的另一条修改", async () => {
+    const vault = new OtpVault("alice");
+    await vault.load();
+    await vault.saveEntries([{ ...parameters, id: "otp" }, { kind: "secret", issuer: parameters.issuer, account: parameters.account, secret: token, id: "api" }]);
+    await vault.sync();
+    open(); await screen.findByLabelText("GitHub · otp-test@example.invalid · 2 原始密钥");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "编辑 GitHub · otp-test@example.invalid" }));
+    await vault.save({ kind: "secret", issuer: parameters.issuer, account: parameters.account, secret: "sk-Changed_elsewhere", }, "api");
+    await vault.sync();
+    fireEvent.click(screen.getByRole("button", { name: "同步密钥" }));
+    await screen.findByText("sk-Changed_elsewhere");
+    fireEvent.change(screen.getAllByLabelText("密码、密钥或 API Key")[0], { target: { value: "Password!456" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await screen.findByText("Password!456");
+    expect(screen.getByText("sk-Changed_elsewhere")).toBeInTheDocument();
+    expect(screen.queryByText(token)).not.toBeInTheDocument();
+  });
+  it("导入二维码会添加一条密钥并保留已经填写的密码", async () => {
+    const originalBitmap = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap");
+    const bitmap = { width: 1, height: 1, close: vi.fn() };
+    Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: vi.fn(async () => bitmap) });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray(4) }) } as never);
+    vi.mocked(jsQR).mockReturnValue({ data: `otpauth://totp/GitHub%3A${parameters.account}?secret=${parameters.secret}&issuer=GitHub&algorithm=SHA256&digits=8&period=60` } as never);
+    try {
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: "添加账号" }));
+      fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: "Password!123" } });
+      fireEvent.change(screen.getByLabelText("选择单个验证账号二维码"), { target: { files: [new File(["fixture"], "qr.png", { type: "image/png" })] } });
+      await waitFor(() => expect(screen.getAllByLabelText("密码、密钥或 API Key")).toHaveLength(2));
+      const inputs = screen.getAllByLabelText("密码、密钥或 API Key");
+      expect(inputs[0]).toHaveValue("Password!123");
+      expect(inputs[1]).toHaveValue(parameters.secret);
+      fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+      await screen.findByLabelText("GitHub · otp-test@example.invalid · 2 原始密钥");
+      expect(screen.getByLabelText("GitHub · otp-test@example.invalid · 1 原始密钥")).toHaveTextContent("Password!123");
+      await waitFor(() => expect(screen.getByLabelText("GitHub · otp-test@example.invalid · 2 验证码").textContent?.replace(/\s/g, "")).toMatch(/^\d{8}$/));
+      await waitFor(() => expect(rows.get("alice")?.payload).toMatchObject({ version: 2, items: expect.arrayContaining([expect.objectContaining({ kind: "totp", algorithm: "SHA256", digits: 8, period: 60 })]) }));
+      expect(bitmap.close).toHaveBeenCalledOnce();
+    } finally {
+      if (originalBitmap) Object.defineProperty(globalThis, "createImageBitmap", originalBitmap);
+      else Reflect.deleteProperty(globalThis, "createImageBitmap");
+    }
+  });
+  it("恢复验证码参数选择，完整链接自动填写算法、八位验证码和周期", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T12:00:10+08:00"));
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "添加账号" }));
+    fireEvent.click(screen.getByText("验证码参数"));
+    expect(screen.getByLabelText("算法")).toHaveValue("SHA1");
+    expect(screen.getByLabelText("位数")).toHaveValue("6");
+    expect(screen.getByLabelText("周期（秒）")).toHaveValue(30);
+    const field = screen.getByLabelText("密码、密钥或 API Key");
+    fireEvent.change(field, { target: { value: `otpauth://totp/Example%3Auser?secret=${parameters.secret}&issuer=Example&algorithm=SHA512&digits=8&period=60` } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue(parameters.secret);
+    expect(screen.getByLabelText("算法")).toHaveValue("SHA512");
+    expect(screen.getByLabelText("位数")).toHaveValue("8");
+    expect(screen.getByLabelText("周期（秒）")).toHaveValue(60);
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    const expected = await generateTotp({ ...parameters, algorithm: "SHA512", digits: 8, period: 60 });
+    await waitFor(() => expect(screen.getByLabelText("Example · user 验证码").textContent?.replace(/\s/g, "")).toBe(expected));
+    await waitFor(() => expect(rows.get("alice")?.payload).toMatchObject({ version: 2, items: [expect.objectContaining({ algorithm: "SHA512", digits: 8, period: 60 })] }));
+  });
+  it("已有八位账号保留原参数，用户可自行修改算法、位数和周期", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T12:00:10+08:00"));
+    const custom = { ...parameters, algorithm: "SHA256" as const, digits: 8 as const, period: 60 };
+    const vault = new OtpVault("alice");
+    await vault.load(); await vault.save(custom); await vault.sync();
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑 GitHub · otp-test@example.invalid" }));
+    fireEvent.click(screen.getByText("验证码参数"));
+    expect(screen.getByLabelText("算法")).toHaveValue("SHA256");
+    expect(screen.getByLabelText("位数")).toHaveValue("8");
+    expect(screen.getByLabelText("周期（秒）")).toHaveValue(60);
+    fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: "Renamed" } });
+    fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: parameters.secret.toLowerCase().replace(/(.{4})/g, "$1 ") } });
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    const expectedCustom = await generateTotp(custom);
+    await waitFor(() => expect(screen.getByLabelText("Renamed · otp-test@example.invalid 验证码").textContent?.replace(/\s/g, "")).toBe(expectedCustom));
+    await waitFor(() => expect(rows.get("alice")?.payload).toMatchObject({ version: 2, items: [expect.objectContaining({ algorithm: "SHA256", digits: 8, period: 60 })] }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑 Renamed · otp-test@example.invalid" }));
+    const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: secret } });
+    fireEvent.click(screen.getByText("验证码参数"));
+    fireEvent.change(screen.getByLabelText("算法"), { target: { value: "SHA512" } });
+    fireEvent.change(screen.getByLabelText("位数"), { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText("周期（秒）"), { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    const expectedManual = await generateTotp({ ...parameters, secret, algorithm: "SHA512", digits: 6, period: 45 });
+    await waitFor(() => expect(screen.getByLabelText("Renamed · otp-test@example.invalid 验证码").textContent?.replace(/\s/g, "")).toBe(expectedManual));
+    await waitFor(() => expect(rows.get("alice")?.payload).toMatchObject({ version: 2, items: [expect.objectContaining({ algorithm: "SHA512", digits: 6, period: 45 })] }));
+  });
+  it("裸密钥可手动设置八位，同一账号每条密钥独立保存参数", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T12:00:10+08:00"));
+    const view = open();
+    fireEvent.click(await screen.findByRole("button", { name: "添加账号" }));
+    fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: "手动测试" } });
+    const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: secret } });
+    fireEvent.click(screen.getByText("验证码参数"));
+    fireEvent.change(screen.getByLabelText("算法"), { target: { value: "SHA256" } });
+    fireEvent.change(screen.getByLabelText("位数"), { target: { value: "8" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加密码或密钥" }));
+    fireEvent.change(screen.getAllByLabelText("密码、密钥或 API Key")[1], { target: { value: parameters.secret } });
+    fireEvent.click(screen.getAllByText("验证码参数")[1]);
+    expect(screen.getAllByLabelText("位数")[1]).toHaveValue("6");
+    expect(screen.getAllByLabelText("算法")[1]).toHaveValue("SHA1");
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    const expectedEight = await generateTotp({ ...parameters, secret, algorithm: "SHA256", digits: 8 });
+    const expectedSix = await generateTotp(parameters);
+    await waitFor(() => expect(screen.getByLabelText("手动测试 · 1 验证码").textContent?.replace(/\s/g, "")).toBe(expectedEight));
+    await waitFor(() => expect(screen.getByLabelText("手动测试 · 2 验证码").textContent?.replace(/\s/g, "")).toBe(expectedSix));
+    await screen.findByText("已同步");
+    view.unmount(); open();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑 手动测试" }));
+    expect(screen.getAllByLabelText("位数").map(field => (field as HTMLSelectElement).value)).toEqual(["8", "6"]);
+    expect(screen.getAllByLabelText("算法").map(field => (field as HTMLSelectElement).value)).toEqual(["SHA256", "SHA1"]);
+  });
   it("同一输入框支持 otpauth 链接，编辑可在普通令牌与 2FA 之间自动转换", async () => {
     open();
     await addKey("Link", "otpauth://totp/Link?secret=JBSWY3DPEHPK3PXP");
     expect(await screen.findByRole("button", { name: "复制 Link · Link 验证码" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "编辑 Link · Link" }));
-    fireEvent.change(screen.getByLabelText("密钥或令牌"), { target: { value: token } });
-    fireEvent.click(screen.getByRole("button", { name: "保存密钥" }));
+    fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: token } });
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
     await waitFor(() => expect(screen.getByLabelText("Link · Link 原始密钥")).toHaveTextContent(token));
     expect(screen.queryByRole("button", { name: "复制 Link · Link 验证码" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "编辑 Link · Link" }));
     fireEvent.change(screen.getByLabelText("服务名称"), { target: { value: "Renamed" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存密钥" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
     expect(await screen.findByLabelText("Renamed · Link 原始密钥")).toHaveTextContent(token);
     fireEvent.click(screen.getByRole("button", { name: "编辑 Renamed · Link" }));
-    fireEvent.change(screen.getByLabelText("密钥或令牌"), { target: { value: parameters.secret } });
-    fireEvent.click(screen.getByRole("button", { name: "保存密钥" }));
+    fireEvent.change(screen.getByLabelText("密码、密钥或 API Key"), { target: { value: parameters.secret } });
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
     expect(await screen.findByRole("button", { name: "复制 Renamed · Link 验证码" })).toBeInTheDocument();
   });
   it("已有加密数据只迁移一次，错误密码不更改数据，再打开直接查看", async () => {
@@ -141,7 +310,7 @@ describe("身份验证器界面", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const view = open();
     fireEvent.click(await screen.findByRole("button", { name: "保留旧备份并重新开始" }));
-    expect(await screen.findByRole("button", { name: "添加密钥" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "添加账号" })).toBeInTheDocument();
     const backup = JSON.parse(vi.mocked(exportText).mock.calls[0][0]);
     expect(backup.version).toBe(1);
     expect(JSON.stringify(backup)).not.toContain(parameters.secret);
@@ -149,7 +318,7 @@ describe("身份验证器界面", () => {
     await waitFor(() => expect(rows.get("alice")!.payload.version).toBe(2));
     expect(screen.queryByText(parameters.account)).not.toBeInTheDocument();
     view.unmount(); open();
-    expect(await screen.findByRole("button", { name: "添加密钥" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "添加账号" })).toBeInTheDocument();
     expect(screen.queryByLabelText("原解锁密码")).not.toBeInTheDocument();
   });
   it("取消或导出备份失败时保留旧数据，不重新开始", async () => {
@@ -175,8 +344,8 @@ describe("身份验证器界面", () => {
     await seed();
     vi.useFakeTimers({ toFake: ["Date"] });
     open(); await codeButton();
-    fireEvent.click(screen.getByRole("button", { name: "添加密钥" }));
-    const field = screen.getByLabelText("密钥或令牌");
+    fireEvent.click(screen.getByRole("button", { name: "添加账号" }));
+    const field = screen.getByLabelText("密码、密钥或 API Key");
     fireEvent.change(field, { target: { value: token } });
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     fireEvent(document, new Event("visibilitychange"));
@@ -195,7 +364,7 @@ describe("身份验证器界面", () => {
     fireEvent.click(copy);
     expect(clipboard).not.toHaveBeenCalled();
     view.rerender(<OtpDialog key="bob" ownerId="bob" onClose={vi.fn()} onSignIn={vi.fn()} />);
-    await screen.findByRole("button", { name: "添加密钥" });
+    await screen.findByRole("button", { name: "添加账号" });
     expect(document.body.innerHTML).not.toContain(parameters.secret);
     expect(document.body.textContent).not.toContain(parameters.account);
     expect(screen.queryByRole("button", { name: /复制 GitHub/ })).not.toBeInTheDocument();
@@ -207,7 +376,7 @@ describe("身份验证器界面", () => {
     fireEvent.click(screen.getByRole("button", { name: "迁移并打开" }));
     setCurrentUserId("bob");
     view.rerender(<OtpDialog key="bob" ownerId="bob" onClose={vi.fn()} onSignIn={vi.fn()} />);
-    expect(await screen.findByRole("button", { name: "添加密钥" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "添加账号" })).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(parameters.account);
     expect(rows.get("alice")!.payload.version).toBe(1);
   });
@@ -231,10 +400,10 @@ describe("身份验证器界面", () => {
     vi.mocked(otpCloudTransport.read).mockRejectedValue(new Error("数据库更新尚未部署"));
     open();
     expect(await screen.findByRole("alert")).toHaveTextContent("数据库更新尚未部署");
-    expect(screen.queryByRole("button", { name: "添加密钥" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "添加账号" })).not.toBeInTheDocument();
     vi.mocked(otpCloudTransport.read).mockResolvedValue(null);
     fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
-    expect(await screen.findByRole("button", { name: "添加密钥" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "添加账号" })).toBeInTheDocument();
   });
   it("二维码选择器返回时无需重新解锁，直接读取图片", async () => {
     const decode = vi.fn(async () => { throw new Error("模拟二维码读取"); });
@@ -242,7 +411,7 @@ describe("身份验证器界面", () => {
     Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: decode });
     try {
       await seed(); open(); await codeButton();
-      fireEvent.click(screen.getByRole("button", { name: "添加密钥" }));
+      fireEvent.click(screen.getByRole("button", { name: "添加账号" }));
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
       fireEvent(document, new Event("visibilitychange"));
       visibility.mockReturnValue("visible");
