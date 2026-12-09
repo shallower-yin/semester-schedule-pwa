@@ -85,6 +85,7 @@ jobs:
           query="select
             exists (select 1 from public.app_schema_migrations where name = '20261122_otp_vaults.sql') as migration_applied,
             exists (select 1 from public.app_schema_migrations where name = '20261127_otp_saved_secrets.sql') as saved_keys_migration_applied,
+            exists (select 1 from public.app_schema_migrations where name = '20261209_otp_entry_notes.sql') as entry_notes_migration_applied,
             to_regprocedure('public.save_otp_vault(uuid,bigint,jsonb)') is not null as save_rpc_present,
             (select relrowsecurity from pg_class where oid = 'public.otp_vaults'::regclass) as rls_enabled,
             has_table_privilege('authenticated','public.otp_vaults','SELECT') and not has_table_privilege('anon','public.otp_vaults','SELECT') as owner_read_permissions,
