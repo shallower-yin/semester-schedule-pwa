@@ -54,6 +54,36 @@ describe("密钥自动识别与免密码同步", () => {
     expect(detectOtpEntry({ ...entry, ...token })).toEqual(token);
     expect(() => detectOtpEntry({ ...entry, secret: "otpauth://totp/broken?secret=invalid!" })).toThrow();
   });
+  it.each([
+    ["Base32", entry],
+    ["otpauth", { ...entry, secret: `otpauth://totp/Example?secret=${entry.secret}` }],
+    ["普通密钥", { ...entry, ...token }]
+  ])("%s 识别时保留裁剪后的备注，省略空备注并拒绝无效备注", (_kind, input) => {
+    expect(detectOtpEntry({ ...input, note: "  登录用途  " })).toMatchObject({ note: "登录用途" });
+    expect(detectOtpEntry({ ...input, note: "备".repeat(80) })).toHaveProperty("note", "备".repeat(80));
+    for (const note of [undefined, "", " \t\n "]) expect(detectOtpEntry({ ...input, note })).not.toHaveProperty("note");
+    expect(() => detectOtpEntry({ ...input, note: "备".repeat(81) })).toThrow("备注最多 80 个字符。");
+    for (const note of [null, 1, true, [], {}]) {
+      expect(() => detectOtpEntry({ ...input, note: note as unknown as string })).toThrow("备注格式无效。");
+    }
+  });
+  it.each([token, entry])("直接保存 $issuer 备注校验类型和长度，清空后省略字段并跨设备持久化", async parameters => {
+    const { vault, transport, device } = await createFixture();
+    await vault.save({ ...parameters, note: `  ${"备".repeat(80)}  ` }, "first");
+    expect(vault.accounts[0].note).toBe("备".repeat(80));
+    await vault.sync();
+    const before = vault.exportBackup();
+    for (const note of ["备".repeat(81), null, 1, true, [], {}]) {
+      await expect(vault.save({ ...parameters, note: note as unknown as string }, "first")).rejects.toThrow(/备注/);
+      expect(vault.exportBackup()).toBe(before);
+    }
+    await vault.save({ ...parameters, note: " \t\n " }, "first");
+    expect(vault.accounts[0]).not.toHaveProperty("note");
+    await vault.sync();
+    expect((await anotherDevice(transport)).accounts[0]).not.toHaveProperty("note");
+    vault.lock();
+    expect((await anotherDevice(transport, device)).accounts[0]).not.toHaveProperty("note");
+  });
   it("首次打开直接可用，不创建密码；同步、关闭、另一设备打开均无需密码", async () => {
     const { vault, state, device, transport } = await createFixture();
     await vault.save(token, "token");
@@ -70,21 +100,25 @@ describe("密钥自动识别与免密码同步", () => {
   });
   it("同一账号多条密码、API 和 2FA 一次保存，跨设备与备份保留各自参数", async () => {
     const { vault, transport } = await createFixture();
-    const password = { ...token, issuer: entry.issuer, account: entry.account, secret: "  Password!123  ", id: "password" };
-    const api = { ...password, secret: token.secret, id: "api" };
-    const secondOtp = { ...entry, id: "second-otp", algorithm: "SHA256" as const, digits: 8 as const, period: 60 };
+    const password = { ...token, issuer: entry.issuer, account: entry.account, secret: "  Password!123  ", note: " 登录密码 ", id: "password" };
+    const api = { ...password, secret: token.secret, note: "API", id: "api" };
+    const secondOtp = { ...entry, id: "second-otp", algorithm: "SHA256" as const, digits: 8 as const, period: 60, note: "二步验证" };
     await vault.saveEntries([password, api, secondOtp]);
     await vault.sync();
     const second = await anotherDevice(transport);
     expect(second.accounts).toEqual(vault.accounts);
     expect(second.accounts).toHaveLength(4);
     expect(second.accounts.find(item => item.id === "password")?.secret).toBe(password.secret);
+    expect(second.accounts.find(item => item.id === "password")?.note).toBe("登录密码");
+    expect(second.accounts.find(item => item.id === "api")?.note).toBe("API");
+    expect(second.accounts.find(item => item.id === "first")).not.toHaveProperty("note");
     expect(second.accounts.find(item => item.id === "second-otp")).toMatchObject(secondOtp);
     const backup = vault.exportBackup();
     const restored = await anotherDevice(cloud().transport);
     expect(await restored.importBackup(backup)).toBe(4);
     expect(await restored.importBackup(backup)).toBe(0);
     expect(restored.accounts.map(item => item.secret)).toEqual(vault.accounts.map(item => item.secret));
+    expect(restored.accounts.map(item => item.note)).toEqual(vault.accounts.map(item => item.note));
     await vault.saveEntries([{ ...password, secret: "Changed!456" }], ["api"]);
     await vault.sync(); await second.sync();
     expect(second.accounts).toHaveLength(3);
@@ -193,13 +227,15 @@ describe("密钥自动识别与免密码同步", () => {
   it("同一条记录同时修改时保留两个版本，删除不会吞掉并发编辑", async () => {
     const { vault, transport } = await createFixture();
     const second = await anotherDevice(transport);
-    await vault.save(token, "first");
-    await second.save({ ...entry, issuer: "设备 B", secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" }, "first");
+    await vault.save({ ...token, note: "设备 A 令牌" }, "first");
+    await second.save({ ...entry, issuer: "设备 B", secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", note: "设备 B 验证" }, "first");
     await vault.sync();
     expect(await second.sync()).toEqual({ conflicts: 1 });
     expect(second.accounts).toHaveLength(2);
     expect(new Set(second.accounts.map(item => item.secret)).size).toBe(2);
+    expect(second.accounts.map(item => item.note)).toEqual(expect.arrayContaining(["设备 A 令牌", "设备 B 验证"]));
     await vault.sync();
+    expect(vault.accounts.map(item => item.note)).toEqual(expect.arrayContaining(["设备 A 令牌", "设备 B 验证"]));
     const third = await anotherDevice(transport);
     await vault.remove("first");
     await third.save({ ...entry, issuer: "删除时仍在编辑" }, "first");
@@ -221,6 +257,24 @@ describe("密钥自动识别与免密码同步", () => {
     expect(vault.accounts).toHaveLength(2);
     const restored = await anotherDevice(cloud().transport);
     expect(await restored.importBackup(vault.exportBackup())).toBe(2);
+  });
+  it("备份恢复同密钥不同备注的记录，重复和无备注记录仍按原规则去重", async () => {
+    const { vault } = await createFixture();
+    await vault.saveEntries([
+      { ...token, id: "token" },
+      { ...token, note: "用途 A", id: "token-a" },
+      { ...token, note: "用途 B", id: "token-b" },
+      { ...token, note: " 用途 A ", id: "token-duplicate" },
+      { ...entry, note: "用途 A", id: "otp-a" },
+      { ...entry, note: "用途 B", id: "otp-b" },
+      { ...entry, note: " \t ", id: "otp-duplicate" }
+    ]);
+    const restored = await anotherDevice(cloud().transport);
+    expect(await restored.importBackup(vault.exportBackup())).toBe(6);
+    expect(await restored.importBackup(vault.exportBackup())).toBe(0);
+    for (const secret of [token.secret, entry.secret]) {
+      expect(restored.accounts.filter(item => item.secret === secret).map(item => item.note)).toEqual([undefined, "用途 A", "用途 B"]);
+    }
   });
   it("账号错配、导入他人备份、延迟迁移和延迟云端读取均不能跨账号泄露数据", async () => {
     const { vault, transport } = await legacyFixture();

@@ -5,8 +5,8 @@ import { normalizeOtpSecret, parseOtpUri, validateOtpParameters, type OtpParamet
 const ITERATIONS = 600_000;
 const FORMAT = "semester-schedule-otp-backup";
 const MAX_ITEMS = 1000;
-export interface StoredSecretParameters { kind: "secret"; issuer: string; account: string; secret: string }
-export type OtpEntryParameters = (OtpParameters & { kind?: "totp" }) | StoredSecretParameters;
+export interface StoredSecretParameters { kind: "secret"; issuer: string; account: string; secret: string; note?: string }
+export type OtpEntryParameters = (OtpParameters & { kind?: "totp"; note?: string }) | StoredSecretParameters;
 export type OtpEntryDraft = OtpEntryParameters & { id?: string };
 export type OtpAccount = OtpEntryParameters & { id: string; updatedAt: string; deleted?: never };
 interface OtpTombstone { id: string; updatedAt: string; deleted: true }
@@ -65,25 +65,28 @@ export function validateOtpEnvelope(value: unknown): OtpEnvelope {
 
 function validateEntry(value: OtpEntryParameters): OtpEntryParameters {
   if (!value || typeof value.issuer !== "string" || typeof value.account !== "string" || typeof value.secret !== "string") throw new Error("密钥记录无效。");
+  if (value.note !== undefined && typeof value.note !== "string") throw new Error("备注格式无效。");
+  const note = value.note?.trim();
+  if (note && note.length > 80) throw new Error("备注最多 80 个字符。");
   if (value.kind === "secret") {
     const issuer = value.issuer.trim(), account = value.account.trim();
     if ((!issuer && !account) || issuer.length > 80 || account.length > 160) throw new Error("请填写服务或账号名称（服务最多 80 字，账号最多 160 字）。");
     if (!value.secret.trim() || value.secret.length > 16_384) throw new Error("请填写密钥或令牌，最多 16384 个字符。");
-    return { kind: "secret", issuer, account, secret: value.secret };
+    return { kind: "secret", issuer, account, secret: value.secret, ...(note ? { note } : {}) };
   }
   if (value.kind !== undefined && value.kind !== "totp") throw new Error("密钥类型无效。");
-  return { ...validateOtpParameters(value), kind: "totp" };
+  return { ...validateOtpParameters(value), kind: "totp", ...(note ? { note } : {}) };
 }
 
 /** Valid TOTP seeds/URIs generate codes; all other values are stored verbatim. */
-export function detectOtpEntry(input: OtpParameters): OtpEntryParameters {
+export function detectOtpEntry(input: OtpParameters & { note?: string }): OtpEntryParameters {
   if (/^otpauth(?:-migration)?:/i.test(input.secret.trim())) {
     const uri = parseOtpUri(input.secret);
-    return { ...uri, issuer: input.issuer.trim() || uri.issuer, account: input.account.trim() || uri.account, kind: "totp" };
+    return validateEntry({ ...uri, issuer: input.issuer.trim() || uri.issuer, account: input.account.trim() || uri.account, kind: "totp", note: input.note });
   }
   try { normalizeOtpSecret(input.secret); }
-  catch { return validateEntry({ kind: "secret", issuer: input.issuer, account: input.account, secret: input.secret }); }
-  return { ...validateOtpParameters(input), kind: "totp" };
+  catch { return validateEntry({ kind: "secret", issuer: input.issuer, account: input.account, secret: input.secret, note: input.note }); }
+  return validateEntry({ ...input, kind: "totp" });
 }
 
 function validateDocument(value: unknown): OtpDocument {
@@ -370,7 +373,7 @@ export class OtpVault {
     let imported = 0;
     await this.change(document => {
       const identity = (item: OtpAccount) => JSON.stringify(item.kind === "secret"
-        ? ["secret", item.issuer, item.account, item.secret] : ["totp", item.issuer, item.account, item.secret, item.algorithm, item.digits, item.period]);
+        ? ["secret", item.issuer, item.account, item.secret, item.note ?? ""] : ["totp", item.issuer, item.account, item.secret, item.algorithm, item.digits, item.period, item.note ?? ""]);
       const known = new Set(document.items.filter(isAccount).map(identity));
       for (const item of incoming.items.filter(isAccount)) {
         if (known.has(identity(item))) continue;

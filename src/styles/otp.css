@@ -21,14 +21,16 @@
 .otp-lifetime { font-size: 0.75rem; color: var(--color-text-muted); white-space: nowrap; }
 .otp-account-actions { display: flex; flex-shrink: 0; gap: 2px; }
 .otp-secret { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.otp-secret-main { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
+.otp-secret-note { flex: 0 1 auto; max-width: min(45%, 220px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border: 1px solid var(--color-border); border-radius: var(--radius-xs); background: var(--color-surface-soft); color: var(--color-text-muted); font-size: 0.75rem; }
 .otp-secret-value { flex: 1; min-width: 0; }
-.otp-secret-value > code { display: block; font-size: 0.85rem; white-space: nowrap; overflow-x: auto; user-select: text; }
+.otp-secret-value > code { display: block; font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
 .otp-secret > .icon-button { flex: 0 0 32px; width: 32px; height: 32px; }
 .otp-empty { margin: 12px 0; color: var(--color-text-muted); }
 .otp-account-form { padding-block: 12px; border-block: 1px solid var(--color-border); }
 .otp-entry-editor { display: grid; gap: 6px; }
-.otp-entry-input { display: flex; align-items: end; gap: 8px; min-width: 0; }
-.otp-entry-input > label { flex: 1; min-width: 0; }
+.otp-entry-input { display: grid; grid-template-columns: minmax(120px, 0.42fr) minmax(0, 1fr) auto; align-items: end; gap: 8px; min-width: 0; }
+.otp-entry-input > label { min-width: 0; }
 .otp-entry-input > .icon-button { flex-shrink: 0; margin-bottom: 4px; }
 .otp-add-entry { justify-self: start; }
 .otp-parameters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
@@ -38,6 +40,8 @@
 .otp-import { margin-top: 12px; }
 .otp-dialog summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; }
 @media (max-width: 580px) {
+  .otp-entry-input { grid-template-columns: minmax(0, 1fr) auto; }
+  .otp-entry-note { grid-column: 1 / -1; }
   .otp-parameters { grid-template-columns: minmax(112px, 1.4fr) repeat(2, minmax(0, 1fr)); gap: 8px; }
   .otp-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto 40px; }
   .otp-toolbar > input { grid-column: 1 / -1; width: 100%; }

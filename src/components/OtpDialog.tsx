@@ -154,7 +154,7 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
     const original = new Map(draft?.entries.map(entry => [entry.id, entry]));
     const changed = entries.filter(entry => {
       const before = entry.id ? original.get(entry.id) : undefined;
-      return !before || JSON.stringify({ ...before, ...entry }) !== JSON.stringify(before);
+      return !before || JSON.stringify({ ...before, ...entry, note: entry.note?.trim() || undefined }) !== JSON.stringify(before);
     });
     await vault.saveEntries(changed, draft?.entries.filter(entry => !retained.has(entry.id)).map(entry => entry.id));
     if (current === epoch.current) { refresh(); setDraft(undefined); setQrParameters(null); void sync(); }
@@ -220,7 +220,7 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
     }
     return [...grouped.values()];
   }, [accounts]);
-  const visible = groups.filter(account => `${account.issuer} ${account.account}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const visible = groups.filter(account => `${account.issuer} ${account.account} ${account.entries.map(entry => entry.note ?? "").join(" ")}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <Modal title="身份验证器" onClose={onClose} wide className="otp-dialog">
     <input ref={qrInput} type="file" hidden accept="image/png,image/jpeg,image/webp" aria-label="选择单个验证账号二维码" onChange={event => {
       const file = event.target.files?.[0]; event.target.value = "";
@@ -257,7 +257,10 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
                 const code = codes[entry.id];
                 const remaining = entry.kind !== "secret" ? entry.period - Math.floor(now / 1000) % entry.period : null;
                 return <div className="otp-secret" key={entry.id} role="group" aria-label={`${entryLabel} 密码或密钥`}>
-                  <div className="otp-secret-value"><code aria-label={`${entryLabel} 原始密钥`}>{entry.secret}</code></div>
+                  <div className="otp-secret-main">
+                    {entry.note && <span className="otp-secret-note" title={entry.note} aria-label={`${entryLabel} 备注`}>{entry.note}</span>}
+                    <div className="otp-secret-value"><code aria-label={`${entryLabel} 原始密钥`}>{entry.secret}</code></div>
+                  </div>
                   <button type="button" className="icon-button" onClick={() => void copy(entry, "secret")} aria-label={`复制 ${entryLabel} 原始密钥`} title="复制密码或密钥"><Copy size={16} /></button>
                   {entry.kind !== "secret" && <div className="otp-code-group">
                     <button type="button" className="otp-code" disabled={!code} onClick={() => void copy(entry)} aria-label={`复制 ${entryLabel} 验证码`} title="复制验证码">
@@ -286,7 +289,7 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
 function newSecretDraft(entry?: OtpParameters | OtpAccount) {
   const totp = entry && "algorithm" in entry ? entry : null;
   const original = entry && "id" in entry ? entry : undefined;
-  return { key: original?.id ?? crypto.randomUUID(), id: original?.id, original, secret: entry?.secret ?? "", algorithm: totp?.algorithm ?? "SHA1", digits: totp?.digits ?? 6, period: totp?.period ?? 30 };
+  return { key: original?.id ?? crypto.randomUUID(), id: original?.id, original, note: entry && "note" in entry ? entry.note ?? "" : "", secret: entry?.secret ?? "", algorithm: totp?.algorithm ?? "SHA1", digits: totp?.digits ?? 6, period: totp?.period ?? 30 };
 }
 
 function OtpAccountForm({ account, initial, disabled, onSave, onCancel, onChooseQr }: { account: OtpAccountGroup | null; initial: OtpParameters | null; disabled: boolean; onSave: (value: OtpEntryDraft[]) => Promise<void>; onCancel: () => void; onChooseQr: () => void }) {
@@ -303,7 +306,7 @@ function OtpAccountForm({ account, initial, disabled, onSave, onCancel, onChoose
     setEntries(previous => {
       const empty = previous.findIndex(entry => !entry.secret && !entry.id);
       const added = newSecretDraft(initial);
-      return empty < 0 ? [...previous, added] : previous.map((entry, index) => index === empty ? { ...added, key: entry.key } : entry);
+      return empty < 0 ? [...previous, added] : previous.map((entry, index) => index === empty ? { ...added, key: entry.key, note: entry.note } : entry);
     });
   }, [initial]);
   function updateEntry(key: string, changes: Partial<ReturnType<typeof newSecretDraft>>) {
@@ -325,8 +328,8 @@ function OtpAccountForm({ account, initial, disabled, onSave, onCancel, onChoose
       const service = issuer.trim() || uri?.issuer || "", login = name.trim() || uri?.account || "";
       const parameters: OtpEntryDraft[] = entries.map(entry => ({
         ...(entry.original?.kind === "secret" && entry.secret === entry.original.secret
-          ? { kind: "secret" as const, issuer: service, account: login, secret: entry.secret }
-          : detectOtpEntry({ issuer: service, account: login, secret: entry.secret, algorithm: entry.algorithm, digits: entry.digits, period: entry.period })),
+          ? { kind: "secret" as const, issuer: service, account: login, secret: entry.secret, note: entry.note.trim() || undefined }
+          : detectOtpEntry({ issuer: service, account: login, secret: entry.secret, algorithm: entry.algorithm, digits: entry.digits, period: entry.period, note: entry.note.trim() || undefined })),
         id: entry.id
       }));
       await onSave(parameters);
@@ -337,7 +340,11 @@ function OtpAccountForm({ account, initial, disabled, onSave, onCancel, onChoose
     <div className="section-heading"><h3>{account ? "编辑账号" : "添加账号"}</h3><button className="button secondary compact" type="button" disabled={busy || disabled} onClick={onChooseQr}><ImagePlus size={16} />导入二维码</button></div>
     <div className="form-grid"><label>服务名称<input maxLength={80} value={issuer} onChange={event => setIssuer(event.target.value)} placeholder="例如 GitHub" /></label><label>账号<input maxLength={160} value={name} onChange={event => setName(event.target.value)} placeholder="邮箱或账号名称" /></label></div>
     {entries.map((entry, index) => <div key={entry.key} className="otp-entry-editor">
-      <div className="otp-entry-input"><label>密码、密钥或 API Key<input type="password" autoComplete="off" spellCheck={false} maxLength={16384} required placeholder="密码、密钥、API Key 或 otpauth 链接" value={entry.secret} onChange={event => updateEntry(entry.key, { secret: event.target.value })} onBlur={event => readEntryLink(entry.key, event.target.value)} /></label><button className="icon-button danger" type="button" disabled={busy || disabled || entries.length === 1} aria-label={`删除第 ${index + 1} 条密码或密钥`} title="删除此条" onClick={() => setEntries(previous => previous.filter(item => item.key !== entry.key))}><Trash2 size={16} /></button></div>
+      <div className="otp-entry-input">
+        <label className="otp-entry-note">备注<input type="text" autoComplete="off" maxLength={80} placeholder="可选，如登录密码" value={entry.note} onChange={event => updateEntry(entry.key, { note: event.target.value })} /></label>
+        <label className="otp-entry-secret">密码、密钥或 API Key<input type="password" autoComplete="off" spellCheck={false} maxLength={16384} required placeholder="密码、密钥、API Key 或 otpauth 链接" value={entry.secret} onChange={event => updateEntry(entry.key, { secret: event.target.value })} onBlur={event => readEntryLink(entry.key, event.target.value)} /></label>
+        <button className="icon-button danger" type="button" disabled={busy || disabled || entries.length === 1} aria-label={`删除第 ${index + 1} 条密码或密钥`} title="删除此条" onClick={() => setEntries(previous => previous.filter(item => item.key !== entry.key))}><Trash2 size={16} /></button>
+      </div>
       <details><summary>验证码参数</summary><div className="otp-parameters"><label>算法<select value={entry.algorithm} onChange={event => updateEntry(entry.key, { algorithm: event.target.value as OtpParameters["algorithm"] })}><option value="SHA1">SHA-1</option><option value="SHA256">SHA-256</option><option value="SHA512">SHA-512</option></select></label><label>位数<select value={entry.digits} onChange={event => updateEntry(entry.key, { digits: Number(event.target.value) as 6 | 8 })}><option value={6}>6 位</option><option value={8}>8 位</option></select></label><label>周期（秒）<input type="number" min={1} max={3600} required value={entry.period} onChange={event => updateEntry(entry.key, { period: Number(event.target.value) })} /></label></div></details>
     </div>)}
     <button className="button secondary compact otp-add-entry" type="button" disabled={busy || disabled} onClick={() => setEntries(previous => [...previous, newSecretDraft()])}><Plus size={16} />添加密码或密钥</button>
