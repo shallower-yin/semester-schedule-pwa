@@ -1,4 +1,4 @@
-import { AlertCircle, CalendarCheck2, CalendarHeart, CheckCircle2, Clock3, Edit3, GraduationCap, Plus, Sparkles, Target } from "lucide-react";
+import { AlertCircle, CalendarCheck2, CalendarHeart, CheckCircle2, Clock3, Edit3, GraduationCap, Plus, Target } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { Anniversary, EventItem, EventOccurrenceState } from "../types";
 import { daysUntilAnniversary, nextAnniversaryOccurrence } from "../lib/anniversaries";
@@ -16,7 +16,6 @@ interface TodayPageProps {
   onOpenAnniversary?: (id: string) => void;
   onOpenFocus: () => void;
   onAddEvent: (date: string, start: string, end: string, allDay?: boolean) => void;
-  onQuickEntry?: () => void;
   onCreateSemester?: () => void;
   hasSemesters?: boolean;
 }
@@ -30,7 +29,6 @@ export function TodayPage({
   onOpenAnniversary,
   onOpenFocus,
   onAddEvent,
-  onQuickEntry,
   onCreateSemester,
   hasSemesters
 }: TodayPageProps) {
@@ -168,11 +166,6 @@ export function TodayPage({
           <button type="button" className="button primary compact" onClick={() => onAddEvent(overview.todayDate, "09:00", "10:00")}>
             <Plus size={16} />新增事项
           </button>
-          {onQuickEntry && (
-            <button type="button" className="button secondary compact" onClick={onQuickEntry}>
-              <Sparkles size={16} />快速录入
-            </button>
-          )}
           {!hasSemesters && onCreateSemester && (
             <button type="button" className="button secondary compact" onClick={onCreateSemester}>
               <GraduationCap size={16} />创建学期

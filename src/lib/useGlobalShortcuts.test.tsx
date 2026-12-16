@@ -6,8 +6,6 @@ function makeHandlers(): GlobalShortcutHandlers {
   return {
     onSearch: vi.fn(),
     onNewToday: vi.fn(),
-    onQuickEntry: vi.fn(),
-    onScheduleAssistant: vi.fn(),
     onAssistant: vi.fn(),
     onMindMap: vi.fn(),
     onToday: vi.fn(),
@@ -38,8 +36,6 @@ describe("全局键盘快捷键", () => {
 
     expect(handlers.onSearch).toHaveBeenCalledTimes(1);
     expect(handlers.onNewToday).toHaveBeenCalledTimes(1);
-    expect(handlers.onQuickEntry).toHaveBeenCalledTimes(1);
-    expect(handlers.onScheduleAssistant).toHaveBeenCalledTimes(1);
     expect(handlers.onAssistant).toHaveBeenCalledTimes(1);
     expect(handlers.onMindMap).toHaveBeenCalledTimes(1);
     expect(handlers.onToday).toHaveBeenCalledTimes(1);

@@ -22,7 +22,7 @@ function input(overrides: Partial<Input> = {}): Input {
 }
 function actions() {
   return {
-    navigate: vi.fn(), goToday: vi.fn(), openQuickEntry: vi.fn(), createTodo: vi.fn(),
+    navigate: vi.fn(), goToday: vi.fn(), createTodo: vi.fn(),
     openEvent: vi.fn(), openAnniversary: vi.fn(), openTodo: vi.fn(), openCourse: vi.fn(), openAiTask: vi.fn()
   };
 }
@@ -120,15 +120,15 @@ describe("通知导航生命周期", () => {
     expect(callbacks.navigate).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["route:quick-entry", "route:todos-create"])("%s 等认证就绪后才允许创建", (key) => {
+  it.each(["route:quick-entry", "route:todos-create"])("%s 等认证就绪后才允许打开", (key) => {
     const callbacks = actions();
     const props = input({ authReady: false });
     const { rerender } = renderHook((value) => useNotificationNavigation(value, callbacks), { initialProps: props });
     notify(key);
-    expect(callbacks.openQuickEntry).not.toHaveBeenCalled();
+    expect(callbacks.openAiTask).not.toHaveBeenCalled();
     expect(callbacks.createTodo).not.toHaveBeenCalled();
     rerender({ ...props, authReady: true });
-    if (key === "route:quick-entry") expect(callbacks.openQuickEntry).toHaveBeenCalledOnce();
+    if (key === "route:quick-entry") expect(callbacks.openAiTask).toHaveBeenCalledExactlyOnceWith("assistant");
     else {
       expect(callbacks.navigate).toHaveBeenCalledExactlyOnceWith("todos");
       expect(callbacks.createTodo).toHaveBeenCalledOnce();

@@ -3,8 +3,6 @@ import { useEffect, useRef } from "react";
 export interface GlobalShortcutHandlers {
   onSearch: () => void;
   onNewToday: () => void;
-  onQuickEntry: () => void;
-  onScheduleAssistant: () => void;
   onAssistant: () => void;
   onMindMap: () => void;
   onToday: () => void;
@@ -33,12 +31,6 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers): void {
       } else if (event.key.toLowerCase() === "n") {
         event.preventDefault();
         current.onNewToday();
-      } else if (event.key.toLowerCase() === "q") {
-        event.preventDefault();
-        current.onQuickEntry();
-      } else if (event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        current.onScheduleAssistant();
       } else if (event.key.toLowerCase() === "d") {
         event.preventDefault();
         current.onAssistant();

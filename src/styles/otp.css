@@ -9,10 +9,16 @@
 .otp-list { list-style: none; padding: 0; margin: 0; }
 .otp-list > li { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--color-border); }
 .otp-account-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.otp-account-name { display: flex; flex: 1; align-items: baseline; gap: 8px; min-width: 0; }
+.otp-account-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
 .otp-account-name strong { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.otp-account-name strong:only-child { max-width: 100%; }
+.otp-account-name strong:last-child { max-width: 100%; }
 .otp-account-name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; color: var(--color-text-muted); }
+.otp-account-toggle { border: 0; padding: 4px 2px; margin: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.otp-account-toggle:hover { background: var(--color-surface-soft); }
+.otp-account-toggle:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
+.otp-account-chevron { flex-shrink: 0; color: var(--color-text-muted); transition: transform 150ms ease; }
+.otp-account-chevron.expanded { transform: rotate(90deg); }
+.otp-account-entries { display: grid; gap: 6px; }
 .otp-code-group { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
 .otp-code { display: inline-flex; justify-content: center; align-items: center; min-width: 0; border: 0; padding: 4px 2px; background: transparent; color: var(--brand-primary); cursor: pointer; border-radius: 8px; }
 .otp-code:hover { background: var(--color-surface-soft); }

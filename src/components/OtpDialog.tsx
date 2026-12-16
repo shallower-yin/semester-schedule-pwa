@@ -1,4 +1,4 @@
-import { Copy, Download, ImagePlus, KeyRound, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { ChevronRight, Copy, Download, ImagePlus, KeyRound, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { exportText } from "../lib/fileExport";
 import { getCurrentUserId } from "../lib/identity";
@@ -10,6 +10,7 @@ import { Modal } from "./Modal";
 interface OtpDialogProps { ownerId: string; onClose: () => void; onSignIn: () => void }
 interface OtpAccountGroup { issuer: string; account: string; entries: OtpAccount[] }
 const reason = (error: unknown) => error instanceof Error ? error.message : "操作失败，请重试。";
+const accountKey = (account: Pick<OtpAccountGroup, "issuer" | "account">) => JSON.stringify([account.issuer, account.account]);
 
 export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
   const vault = useMemo(() => new OtpVault(ownerId), [ownerId]);
@@ -37,6 +38,7 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
   const [codes, setCodes] = useState<Record<string, string>>({});
   const [qrFile, setQrFile] = useState<File | null>(null);
   const [qrParameters, setQrParameters] = useState<OtpParameters | null>(null);
+  const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(() => new Set());
 
   const refresh = useCallback(() => {
     setExists(vault.exists);
@@ -156,8 +158,21 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
       const before = entry.id ? original.get(entry.id) : undefined;
       return !before || JSON.stringify({ ...before, ...entry, note: entry.note?.trim() || undefined }) !== JSON.stringify(before);
     });
+    const previousKey = draft ? accountKey(draft) : "";
+    const nextKey = entries.length ? accountKey(entries[0]) : "";
     await vault.saveEntries(changed, draft?.entries.filter(entry => !retained.has(entry.id)).map(entry => entry.id));
-    if (current === epoch.current) { refresh(); setDraft(undefined); setQrParameters(null); void sync(); }
+    if (current === epoch.current) {
+      if (previousKey && nextKey && previousKey !== nextKey) {
+        setExpandedAccounts(previous => {
+          if (!previous.has(previousKey)) return previous;
+          const next = new Set(previous);
+          next.delete(previousKey);
+          next.add(nextKey);
+          return next;
+        });
+      }
+      refresh(); setDraft(undefined); setQrParameters(null); void sync();
+    }
   }
   async function copy(account: OtpAccount, kind: "code" | "secret" = "code") {
     const current = epoch.current;
@@ -176,7 +191,24 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
   function remove(account: OtpAccountGroup) {
     const warning = account.entries.some(entry => entry.kind !== "secret") ? "请确认还保留其他验证方式。" : "";
     if (!window.confirm(`删除“${account.issuer || account.account}”及其全部密码和密钥？同步后其他设备也会删除。${warning}`)) return;
-    void perform(() => vault.remove(account.entries.map(entry => entry.id)), true);
+    const key = accountKey(account);
+    void perform(async () => {
+      await vault.remove(account.entries.map(entry => entry.id));
+      setExpandedAccounts(previous => {
+        if (!previous.has(key)) return previous;
+        const next = new Set(previous);
+        next.delete(key);
+        return next;
+      });
+    }, true);
+  }
+  function toggleAccount(key: string) {
+    setExpandedAccounts(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   }
   async function exportBackup() {
     try {
@@ -246,30 +278,39 @@ export function OtpDialog({ ownerId, onClose, onSignIn }: OtpDialogProps) {
           </div>
           {draft !== undefined && <OtpAccountForm key={draft?.entries[0].id ?? "new"} account={draft} initial={qrParameters} disabled={busy} onSave={saveAccount} onChooseQr={() => qrInput.current?.click()} onCancel={() => { setDraft(undefined); setQrParameters(null); setQrFile(null); setBusy(false); }} />}
           {visible.length ? <ul className="otp-list" aria-label="账号">{visible.map(account => {
+            const key = accountKey(account);
+            const expanded = expandedAccounts.has(key);
+            const panelId = `otp-account-entries-${account.entries[0].id}`;
             const label = [account.issuer, account.account].filter(Boolean).join(" · ");
             return <li key={account.entries[0].id}>
               <div className="otp-account-header">
-                <div className="otp-account-name"><strong title={account.issuer || account.account}>{account.issuer || account.account}</strong>{account.issuer && account.account && <span title={account.account}>{account.account}</span>}</div>
+                <button type="button" className="otp-account-name otp-account-toggle" aria-expanded={expanded} aria-controls={panelId} aria-label={label} onClick={() => toggleAccount(key)}>
+                  <ChevronRight size={16} className={`otp-account-chevron${expanded ? " expanded" : ""}`} aria-hidden="true" />
+                  <strong title={account.issuer || account.account}>{account.issuer || account.account}</strong>
+                  {account.issuer && account.account && <span title={account.account}>{account.account}</span>}
+                </button>
                 <div className="otp-account-actions"><button className="icon-button" disabled={busy || draft !== undefined} onClick={() => { setQrParameters(null); setDraft(account); }} aria-label={`编辑 ${label}`} title="编辑账号"><Pencil size={16} /></button><button className="icon-button danger" disabled={busy || draft !== undefined} onClick={() => remove(account)} aria-label={`删除 ${label}`} title="删除账号"><Trash2 size={16} /></button></div>
               </div>
-              {account.entries.map((entry, index) => {
-                const entryLabel = account.entries.length > 1 ? `${label} · ${index + 1}` : label;
-                const code = codes[entry.id];
-                const remaining = entry.kind !== "secret" ? entry.period - Math.floor(now / 1000) % entry.period : null;
-                return <div className="otp-secret" key={entry.id} role="group" aria-label={`${entryLabel} 密码或密钥`}>
-                  <div className="otp-secret-main">
-                    {entry.note && <span className="otp-secret-note" title={entry.note} aria-label={`${entryLabel} 备注`}>{entry.note}</span>}
-                    <div className="otp-secret-value"><code aria-label={`${entryLabel} 原始密钥`}>{entry.secret}</code></div>
-                  </div>
-                  <button type="button" className="icon-button" onClick={() => void copy(entry, "secret")} aria-label={`复制 ${entryLabel} 原始密钥`} title="复制密码或密钥"><Copy size={16} /></button>
-                  {entry.kind !== "secret" && <div className="otp-code-group">
-                    <button type="button" className="otp-code" disabled={!code} onClick={() => void copy(entry)} aria-label={`复制 ${entryLabel} 验证码`} title="复制验证码">
-                      <output aria-live="off" aria-label={`${entryLabel} 验证码`}>{code ? `${code.slice(0, code.length / 2)} ${code.slice(code.length / 2)}` : "••• •••"}</output>
-                    </button>
-                    <span className="otp-lifetime" aria-label={`${entryLabel} 剩余有效期`}>{remaining} 秒</span>
-                  </div>}
-                </div>;
-              })}
+              {expanded && <div id={panelId} className="otp-account-entries">
+                {account.entries.map((entry, index) => {
+                  const entryLabel = account.entries.length > 1 ? `${label} · ${index + 1}` : label;
+                  const code = codes[entry.id];
+                  const remaining = entry.kind !== "secret" ? entry.period - Math.floor(now / 1000) % entry.period : null;
+                  return <div className="otp-secret" key={entry.id} role="group" aria-label={`${entryLabel} 密码或密钥`}>
+                    <div className="otp-secret-main">
+                      {entry.note && <span className="otp-secret-note" title={entry.note} aria-label={`${entryLabel} 备注`}>{entry.note}</span>}
+                      <div className="otp-secret-value"><code aria-label={`${entryLabel} 原始密钥`}>{entry.secret}</code></div>
+                    </div>
+                    <button type="button" className="icon-button" onClick={() => void copy(entry, "secret")} aria-label={`复制 ${entryLabel} 原始密钥`} title="复制密码或密钥"><Copy size={16} /></button>
+                    {entry.kind !== "secret" && <div className="otp-code-group">
+                      <button type="button" className="otp-code" disabled={!code} onClick={() => void copy(entry)} aria-label={`复制 ${entryLabel} 验证码`} title="复制验证码">
+                        <output aria-live="off" aria-label={`${entryLabel} 验证码`}>{code ? `${code.slice(0, code.length / 2)} ${code.slice(code.length / 2)}` : "••• •••"}</output>
+                      </button>
+                      <span className="otp-lifetime" aria-label={`${entryLabel} 剩余有效期`}>{remaining} 秒</span>
+                    </div>}
+                  </div>;
+                })}
+              </div>}
             </li>;
           })}</ul> : <p className="otp-empty">{query ? "没有匹配的账号。" : "还没有保存的账号。"}</p>}
           {accounts.some(account => account.kind !== "secret") && <p className="otp-hint">验证码无效时，请检查设备的日期和时间是否自动同步。</p>}

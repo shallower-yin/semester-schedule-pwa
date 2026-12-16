@@ -1,4 +1,4 @@
-import { BookOpen, CalendarPlus, CheckCircle2, Sparkles } from "lucide-react";
+import { BookOpen, CalendarPlus, CheckCircle2 } from "lucide-react";
 import { Modal } from "./Modal";
 
 interface AddScheduleDialogProps {
@@ -6,18 +6,13 @@ interface AddScheduleDialogProps {
   onAddCourse: () => void;
   onAddEvent: () => void;
   onAddHabit: () => void;
-  onQuickEntry: () => void;
   onClose: () => void;
 }
 
-export function AddScheduleDialog({ courseAvailable = true, onAddCourse, onAddEvent, onAddHabit, onQuickEntry, onClose }: AddScheduleDialogProps) {
+export function AddScheduleDialog({ courseAvailable = true, onAddCourse, onAddEvent, onAddHabit, onClose }: AddScheduleDialogProps) {
   return (
     <Modal title="新增日程" onClose={onClose}>
       <div className="add-type-grid">
-        <button onClick={onQuickEntry}>
-          <Sparkles />
-          <span><strong>快速录入</strong></span>
-        </button>
         <button onClick={onAddCourse}>
           <BookOpen />
           <span><strong>课程</strong></span>

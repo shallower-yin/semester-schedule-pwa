@@ -235,14 +235,13 @@ describe("今日页面下一项", () => {
         onOpenItem={vi.fn()}
         onOpenFocus={vi.fn()}
         onAddEvent={vi.fn()}
-        onQuickEntry={vi.fn()}
         onCreateSemester={vi.fn()}
         hasSemesters={false}
       />
     );
 
     expect(screen.getByRole("button", { name: /新增事项/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /快速录入/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /快速录入/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /创建学期/ })).toBeInTheDocument();
   });
 

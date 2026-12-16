@@ -4,13 +4,6 @@ import { useState, type ComponentProps } from "react";
 import type { ScheduleAssistantInput } from "../lib/scheduleAssistant";
 import { AssistantDialogs } from "./AssistantDialogs";
 
-vi.mock("./ScheduleAssistantDialog", () => ({
-  ScheduleAssistantDialog: ({ input, onClose }: { input: unknown; onClose: () => void }) => (
-    <div data-testid="schedule-assistant" data-has-input={String(Boolean(input))}>
-      <button onClick={onClose}>close</button>
-    </div>
-  )
-}));
 vi.mock("./DeepSeekAssistantDialog", () => ({
   DeepSeekAssistantDialog: ({ input, ownerId, userEmail, onClose }: { input: unknown; ownerId: string; userEmail?: string | null; onClose: () => void }) => {
     const [mountedOwner] = useState(ownerId);
@@ -62,7 +55,6 @@ type AssistantDialogsProps = ComponentProps<typeof AssistantDialogs>;
 
 function setup(overrides: Partial<AssistantDialogsProps> = {}) {
   const setters = {
-    setShowScheduleAssistant: vi.fn(),
     setShowDeepSeekAssistant: vi.fn(),
     setShowTranslation: vi.fn(),
     setShowMindMap: vi.fn(),
@@ -73,7 +65,6 @@ function setup(overrides: Partial<AssistantDialogsProps> = {}) {
     input,
     ownerId: "local",
     userEmail: "a@b.c",
-    showScheduleAssistant: false,
     showDeepSeekAssistant: false,
     showTranslation: false,
     showMindMap: false,
@@ -95,20 +86,11 @@ afterEach(cleanup);
 describe("AssistantDialogs 编排", () => {
   it("默认不渲染任何弹窗", () => {
     setup();
-    expect(screen.queryByTestId("schedule-assistant")).not.toBeInTheDocument();
     expect(screen.queryByTestId("deepseek")).not.toBeInTheDocument();
     expect(screen.queryByTestId("translation")).not.toBeInTheDocument();
     expect(screen.queryByTestId("mindmap")).not.toBeInTheDocument();
     expect(screen.queryByTestId("audio")).not.toBeInTheDocument();
     expect(screen.queryByTestId("toolbox")).not.toBeInTheDocument();
-  });
-
-  it("日程助手：按标志渲染并转发共享 input，关闭回调正确", async () => {
-    const setters = setup({ showScheduleAssistant: true });
-    const node = await screen.findByTestId("schedule-assistant");
-    expect(node).toHaveAttribute("data-has-input", "true");
-    fireEvent.click(screen.getByRole("button", { name: "close" }));
-    expect(setters.setShowScheduleAssistant).toHaveBeenCalledWith(false);
   });
 
   it("AI 助手：转发 input 与 userEmail", async () => {

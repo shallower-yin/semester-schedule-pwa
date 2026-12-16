@@ -17,7 +17,6 @@ interface NotificationNavigationInput {
 interface NotificationNavigationActions {
   navigate: (page: PageId) => void;
   goToday: () => void;
-  openQuickEntry: () => void;
   createTodo: () => void;
   openEvent: (event: EventItem) => void;
   openAnniversary: (id: string) => void;
@@ -102,7 +101,7 @@ export function useNotificationNavigation(
     const current = actionsRef.current;
     if (notificationKey === "route:quick-entry") {
       if (!authReady) return;
-      current.openQuickEntry();
+      current.openAiTask("assistant");
     } else if (notificationKey === "route:today") {
       current.goToday();
       current.navigate("today");

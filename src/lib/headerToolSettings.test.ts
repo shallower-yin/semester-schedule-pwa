@@ -20,14 +20,19 @@ describe("顶部按钮设置", () => {
     expect(loadHeaderToolSettings()).toEqual(["search", "aiAssistant"]);
   });
 
-  it("保留原有顶部工具默认顺序", () => {
+  it("保留原有顶部工具默认顺序并合并旧助手入口", () => {
     localStorage.setItem("semester-schedule-header-tools", JSON.stringify(["account", "scheduleAssistant", "aiAssistant", "quickEntry", "search"]));
     expect(loadHeaderToolSettings()).toEqual(DEFAULT_HEADER_TOOLS);
   });
 
-  it("旧设置迁移时保持手机端默认不显示脑图和音频入口", () => {
+  it("旧设置迁移时保持手机端默认不显示脑图和音频入口，且将旧入口映射为 AI 助手", () => {
     localStorage.setItem("semester-schedule-header-tools", JSON.stringify(["account", "scheduleAssistant", "aiAssistant", "mindMap", "audioTranscription", "quickEntry", "search"]));
     expect(loadHeaderToolSettings()).toEqual(DEFAULT_HEADER_TOOLS);
+  });
+
+  it("v2 设置仅保留旧入口时迁移为 AI 助手，不留下空入口", () => {
+    localStorage.setItem("semester-schedule-header-tools-v2", JSON.stringify(["account", "scheduleAssistant", "quickEntry", "search"]));
+    expect(loadHeaderToolSettings()).toEqual(["account", "aiAssistant", "search"]);
   });
 
   it("允许用户主动勾选脑图和音频入口", () => {

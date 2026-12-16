@@ -68,6 +68,7 @@ describe("AI 助手消息编辑", () => {
     localStorage.clear();
     await db.aiAttachmentContexts.clear();
     clearAllAiTasks();
+    await db.events.clear();
     await db.memos.clear();
     await db.memoFolders.clear();
     await db.syncQueue.clear();
@@ -420,5 +421,59 @@ describe("AI 助手消息编辑", () => {
     fireEvent.click(screen.getByRole("button", { name: /^发送$/ }));
     await waitFor(() => expect(askDeepSeekAssistantMock).toHaveBeenCalledTimes(1));
     expect(askDeepSeekAssistantMock.mock.calls[0][4]).toEqual([expect.objectContaining({ name: "large.png" })]);
+  });
+
+  it("符合快速录入格式时直接创建事项，不调用云端 AI", async () => {
+    render(<DeepSeekAssistantDialog input={emptyInput} ownerId="local-entry" onClose={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText("例如：创建端午节，或明天 9:00 添加交作业"), { target: { value: "明天 9:00 交作业" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(/已直接创建事项「交作业」/)).toBeInTheDocument();
+    expect(screen.getByText(/未消耗 AI 额度/)).toBeInTheDocument();
+    expect(askDeepSeekAssistantMock).not.toHaveBeenCalled();
+    const events = await db.events.toArray();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ user_id: "local-entry", title: "交作业", start_time: "09:00", end_time: "10:00" });
+  });
+
+  it("常见日程查询直接本地回答，不调用云端 AI", async () => {
+    const today = new Date();
+    const isoToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    render(
+      <DeepSeekAssistantDialog
+        input={{
+          ...emptyInput,
+          events: [{
+            ...syncFields(undefined, "local-query"),
+            event_type: "event", title: "交实验报告", start_date: isoToday, end_date: isoToday,
+            start_time: "14:00", end_time: "15:00", all_day: false, category_id: null, color: "#e36b32",
+            location: "", note: "", recurrence_type: "none", recurrence_until: null, recurrence_interval: 1,
+            reminder_enabled: false, reminder_minutes_before: 10, timezone: "Asia/Shanghai"
+          }]
+        }}
+        ownerId="local-query"
+        onClose={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByPlaceholderText("例如：创建端午节，或明天 9:00 添加交作业"), { target: { value: "看看我今天的安排" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(/交实验报告/)).toBeInTheDocument();
+    expect(screen.getByText(/未消耗 AI 额度/)).toBeInTheDocument();
+    expect(askDeepSeekAssistantMock).not.toHaveBeenCalled();
+  });
+
+  it("存在附件上下文时，即使是简单日程查询也交给云端 AI", async () => {
+    const ownerId = "local-bypass";
+    localStorage.setItem(`semester-schedule-ai-assistant-history:${ownerId}`, JSON.stringify([
+      { id: "old", role: "user", content: "先看附件\n附件：安排.txt" }
+    ]));
+    await db.aiAttachmentContexts.put({
+      id: `ai-attachment-context:${ownerId}`, ownerId, updatedAt: new Date().toISOString(),
+      attachments: [{ name: "安排.txt", mimeType: "text/plain", kind: "document", text: "明天 9:00 交作业" }]
+    });
+    render(<DeepSeekAssistantDialog input={emptyInput} ownerId={ownerId} onClose={vi.fn()} />);
+    await screen.findByLabelText("附件上下文");
+    fireEvent.change(screen.getByPlaceholderText("例如：创建端午节，或明天 9:00 添加交作业"), { target: { value: "今天有什么安排？" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(askDeepSeekAssistantMock).toHaveBeenCalledTimes(1));
   });
 });

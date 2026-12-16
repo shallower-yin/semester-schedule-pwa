@@ -1,13 +1,16 @@
 import { BrainCircuit, Clipboard, FileText, Image as ImageIcon, KeyRound, PencilLine, Send, Sparkles, Square, Trash2, UserRound, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent } from "react";
-import { db } from "../db";
+import { db, putRecordAndQueue } from "../db";
 import { AI_DOCUMENT_ACCEPT, AI_IMAGE_ACCEPT, prepareAiAssistantAttachment, processAiRemoteDocumentAttachments, releaseAiAssistantAttachments, type AiAssistantAttachment } from "../lib/assistantAttachments";
 import { cancelAiTask, getAiTaskSnapshot, setAiTaskDialogOpen, startAiTask, subscribeAiTasks } from "../lib/aiBackgroundTasks";
+import { LOCAL_NO_QUOTA_NOTE, resolveLocalAssistantAction } from "../lib/aiLocalAssistant";
 import { extractClipboardFiles } from "../lib/clipboardFiles";
 import { askDeepSeekAssistant, buildDeepSeekScheduleContext, getAiAssistantConfiguration, type AiAssistantConfiguration, type DeepSeekAssistantHistoryMessage } from "../lib/deepSeekAssistant";
 import { actionResultsSummary, applyActionsToLocalRecords, assistantReplyAfterActions } from "../lib/aiActionRunner";
+import { syncFields } from "../lib/identity";
 import type { ScheduleAssistantInput } from "../lib/scheduleAssistant";
 import { showToast } from "../lib/toast";
+import type { EventItem } from "../types";
 import { Modal } from "./Modal";
 import { AttachmentSourcePicker } from "./AttachmentSourcePicker";
 import { MemoImagePreview } from "./MemoImagePreview";
@@ -55,6 +58,7 @@ export function DeepSeekAssistantDialog({ input, ownerId, onClose }: DeepSeekAss
   const [attachmentProgress, setAttachmentProgress] = useState("");
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const editingRef = useRef<HTMLTextAreaElement | null>(null);
+  const localHandlingRef = useRef(false);
   const task = useSyncExternalStore(subscribeAiTasks, () => getAiTaskSnapshot("assistant"), () => getAiTaskSnapshot("assistant"));
   const loading = task.status === "running";
 
@@ -104,7 +108,7 @@ export function DeepSeekAssistantDialog({ input, ownerId, onClose }: DeepSeekAss
     if (preparingAttachment) { showToast("附件正在读取，请稍后发送。", "error"); return; }
     const effectiveAttachments = mergeAttachments(contextAttachments, requestAttachments);
     const trimmed = text.trim() || (effectiveAttachments.length ? "请识别附件中的日程信息，并创建对应事项。" : "");
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || localHandlingRef.current) return;
     const history = messagesToHistory(baseMessages);
     setQuestion("");
     const attachmentLabel = requestAttachments.length ? `\n附件：${requestAttachments.map((item) => item.name).join("、")}` : "";
@@ -117,6 +121,65 @@ export function DeepSeekAssistantDialog({ input, ownerId, onClose }: DeepSeekAss
     setMessages(messagesWithQuestion);
     saveAssistantHistory(ownerId, messagesWithQuestion);
     setAttachments([]);
+    const localAction = resolveLocalAssistantAction(trimmed, input, {
+      hasAttachments: effectiveAttachments.length > 0
+    });
+    if (localAction) {
+      if (localAction.kind === "answer_query") {
+        const next = [...messagesWithQuestion, {
+          id: `a-${Date.now()}`,
+          role: "assistant" as const,
+          content: `${localAction.answer}\n${LOCAL_NO_QUOTA_NOTE}`
+        }];
+        saveAssistantHistory(ownerId, next);
+        setMessages(next);
+        return;
+      }
+      localHandlingRef.current = true;
+      try {
+        const { draft } = localAction;
+        const record: EventItem = {
+          ...syncFields(undefined, ownerId),
+          event_type: "event",
+          title: draft.title,
+          start_date: draft.date,
+          end_date: draft.date,
+          start_time: draft.startTime,
+          end_time: draft.endTime,
+          all_day: false,
+          category_id: null,
+          color: "#e36b32",
+          location: "",
+          note: `由 AI 助手快速录入创建：${localAction.sourceText}`,
+          recurrence_type: "none",
+          recurrence_until: null,
+          recurrence_interval: 1,
+          reminder_enabled: false,
+          reminder_minutes_before: 10,
+          timezone: "Asia/Shanghai"
+        };
+        await putRecordAndQueue("events", record);
+        const next = [...messagesWithQuestion, {
+          id: `a-${Date.now()}`,
+          role: "assistant" as const,
+          content: `已直接创建事项「${draft.title}」（${draft.date} ${draft.startTime}-${draft.endTime}）。\n${LOCAL_NO_QUOTA_NOTE}`
+        }];
+        saveAssistantHistory(ownerId, next);
+        setMessages(next);
+        showToast("事项已创建（未消耗额度）。", "success");
+      } catch (error) {
+        const next = [...messagesWithQuestion, {
+          id: `e-${Date.now()}`,
+          role: "assistant" as const,
+          content: `本地创建事项失败：${error instanceof Error ? error.message : "请重试。"}`
+        }];
+        saveAssistantHistory(ownerId, next);
+        setMessages(next);
+      } finally {
+        localHandlingRef.current = false;
+      }
+      return;
+    }
     if (effectiveAttachments.length) {
       setContextAttachments(effectiveAttachments);
       try {
@@ -303,7 +366,7 @@ export function DeepSeekAssistantDialog({ input, ownerId, onClose }: DeepSeekAss
       <div className="assistant-dialog ai-assistant-dialog" onPaste={pasteAttachments}>
         <div className="ai-assistant-capability">
           <Sparkles size={16} />
-          <span>能正常聊天，也能结合你的日程查安排、找冲突和创建记录；相对时间按北京时间理解。</span>
+          <span>简单录入和常见日程查询直接本地完成不耗额度，其他问答与附件自动走云端 AI；相对时间按北京时间理解。</span>
           <small>{configuration.supportsAttachments ? "支持图片与文档" : "智能问答已就绪"}</small>
         </div>
         <div ref={messagesRef} className="assistant-messages" role="log" aria-label="AI 助手对话">
@@ -341,7 +404,7 @@ export function DeepSeekAssistantDialog({ input, ownerId, onClose }: DeepSeekAss
                         type="submit"
                         className="button primary compact"
                         disabled={loading || !editingText.trim()}
-                        title="重新生成后续回答，并按一次新的 AI 请求计入额度"
+                        title="重新生成后续回答（本地可完成时不计入额度）"
                       >
                         <Send size={15} />重新发送
                       </button>

@@ -1,6 +1,5 @@
 import { useLiveQuery } from "dexie-react-hooks";
 import {
-  Bot,
   BookOpen,
   BrainCircuit,
   CalendarCheck2,
@@ -71,7 +70,6 @@ import { InstallDialog } from "./components/InstallDialog";
 import { MemoPage } from "./components/MemoPage";
 import { MobileNavSettingsDialog } from "./components/MobileNavSettingsDialog";
 import { PeriodSettingsDialog } from "./components/PeriodSettingsDialog";
-import { QuickEntryDialog } from "./components/QuickEntryDialog";
 import { ScheduleSnapshotDialog } from "./components/ScheduleSnapshotDialog";
 import { ScheduleWidgetSettingCard } from "./components/ScheduleWidgetSettingCard";
 import { SemesterDialog } from "./components/SemesterDialog";
@@ -207,8 +205,6 @@ export default function App() {
   const [showBatchEvents, setShowBatchEvents] = useState(false);
   const [showDataHealth, setShowDataHealth] = useState(false);
   const [showStats, setShowStats] = useState(false);
-  const [showQuickEntry, setShowQuickEntry] = useState(false);
-  const [showScheduleAssistant, setShowScheduleAssistant] = useState(false);
   const [showDeepSeekAssistant, setShowDeepSeekAssistant] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
   const [showMindMap, setShowMindMap] = useState(false);
@@ -321,8 +317,6 @@ export default function App() {
     setShowBatchEvents(false);
     setShowDataHealth(false);
     setShowStats(false);
-    setShowQuickEntry(false);
-    setShowScheduleAssistant(false);
     setShowDeepSeekAssistant(false);
     setShowTranslation(false);
     setShowMindMap(false);
@@ -461,7 +455,6 @@ export default function App() {
   }, {
     navigate,
     goToday,
-    openQuickEntry: () => setShowQuickEntry(true),
     createTodo: () => setTodoCreateRequest(crypto.randomUUID()),
     openEvent: setEventToEdit,
     openAnniversary: setAnniversaryToOpen,
@@ -696,8 +689,6 @@ export default function App() {
   useGlobalShortcuts({
     onSearch: () => setShowGlobalSearch(true),
     onNewToday: () => openNewEvent(toISODate(new Date()), "09:00", "10:00"),
-    onQuickEntry: () => setShowQuickEntry(true),
-    onScheduleAssistant: () => setShowScheduleAssistant(true),
     onAssistant: () => setShowDeepSeekAssistant(true),
     onMindMap: () => setShowMindMap(true),
     onToday: () => {
@@ -1031,11 +1022,6 @@ export default function App() {
       )
     },
     {
-      id: "scheduleAssistant",
-      label: "日程助手",
-      node: <button className="icon-button header-search-button" onClick={() => setShowScheduleAssistant(true)} aria-label="日程助手"><Bot size={18} /></button>
-    },
-    {
       id: "aiAssistant",
       label: "AI 助手",
       node: <button className="icon-button header-search-button" onClick={() => setShowDeepSeekAssistant(true)} aria-label="AI 助手"><BrainCircuit size={18} /></button>
@@ -1054,11 +1040,6 @@ export default function App() {
       id: "audioTranscription",
       label: "AI 音频转写",
       node: <button className="icon-button header-search-button" onClick={() => setShowAudioTranscription(true)} aria-label="AI 音频转写"><AudioLines size={18} /></button>
-    },
-    {
-      id: "quickEntry",
-      label: "快速录入",
-      node: <button className="icon-button header-search-button" onClick={() => setShowQuickEntry(true)} aria-label="快速录入"><Sparkles size={18} /></button>
     },
     {
       id: "search",
@@ -1194,7 +1175,6 @@ export default function App() {
             }}
             onOpenFocus={() => navigate("focus")}
             onAddEvent={openNewEvent}
-            onQuickEntry={() => setShowQuickEntry(true)}
             onCreateSemester={() => setSemesterToEdit(null)}
             hasSemesters={semesters.length > 0}
           />
@@ -1459,27 +1439,15 @@ export default function App() {
         />
         </Suspense>
       )}
-      {showQuickEntry && (
-        <QuickEntryDialog
-          ownerId={ownerId}
-          onCreated={(item) => {
-            setEventToEdit(item);
-            navigate("calendar");
-          }}
-          onClose={() => setShowQuickEntry(false)}
-        />
-      )}
       <AssistantDialogs
         input={assistantInput}
         ownerId={ownerId}
         userEmail={user?.email}
-        showScheduleAssistant={showScheduleAssistant}
         showDeepSeekAssistant={showDeepSeekAssistant}
         showTranslation={showTranslation}
         showMindMap={showMindMap}
         showAudioTranscription={showAudioTranscription}
         showAiToolbox={showAiToolbox}
-        setShowScheduleAssistant={setShowScheduleAssistant}
         setShowDeepSeekAssistant={setShowDeepSeekAssistant}
         setShowTranslation={setShowTranslation}
         setShowMindMap={setShowMindMap}
@@ -1545,10 +1513,6 @@ export default function App() {
           onAddHabit={() => {
             setShowAddSchedule(false);
             setTimeout(() => openNewEvent(toISODate(dates[selectedDay]), "09:00", "09:10", false, "habit"), 80);
-          }}
-          onQuickEntry={() => {
-            setShowAddSchedule(false);
-            setTimeout(() => setShowQuickEntry(true), 80);
           }}
           onClose={() => setShowAddSchedule(false)}
         />
